@@ -1,8 +1,6 @@
 package run.ikaros.server.security;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -10,10 +8,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
+import run.ikaros.api.infra.properties.IkarosProperties;
 import run.ikaros.api.infra.utils.UuidV7Utils;
 import run.ikaros.server.core.role.RoleService;
 import run.ikaros.server.core.user.User;
@@ -23,7 +25,11 @@ import run.ikaros.server.store.repository.UserRoleRepository;
 
 class MasterInitializerTest {
 
+    @TempDir
+    Path workDir;
+
     private SecurityProperties securityProperties;
+    private IkarosProperties ikarosProperties;
     private UserService userService;
     private RoleService roleService;
     private UserRoleRepository userRoleRepository;
@@ -32,19 +38,19 @@ class MasterInitializerTest {
     @BeforeEach
     void setUp() {
         securityProperties = new SecurityProperties();
+        ikarosProperties = new IkarosProperties();
+        ikarosProperties.setWorkDir(workDir);
         userService = mock(UserService.class);
         roleService = mock(RoleService.class);
         userRoleRepository = mock(UserRoleRepository.class);
         masterInitializer = new MasterInitializer(
-            securityProperties, userService, roleService, userRoleRepository);
+            securityProperties, ikarosProperties, userService, roleService, userRoleRepository);
     }
 
     @Test
     void initialize_disabled_returnsEmpty() {
-        // Given
         securityProperties.getInitializer().setDisabled(true);
 
-        // When & Then
         StepVerifier.create(masterInitializer.initialize())
             .verifyComplete();
 
@@ -53,7 +59,6 @@ class MasterInitializerTest {
 
     @Test
     void initialize_existingMaster_skips() {
-        // Given
         securityProperties.getInitializer().setDisabled(false);
 
         UserEntity userEntity = UserEntity.builder()
@@ -67,42 +72,48 @@ class MasterInitializerTest {
         when(userService.getUserByUsername("tomoki"))
             .thenReturn(Mono.just(new User(userEntity)));
 
-        // When & Then
         StepVerifier.create(masterInitializer.initialize())
             .verifyComplete();
 
         verify(userService).getUserByUsername("tomoki");
-        verify(roleService, never()).save(
-            org.mockito.ArgumentMatchers.any());
+        verify(roleService, never()).save(org.mockito.ArgumentMatchers.any());
     }
 
     @Test
     void getPassword_withConfiguredPassword() throws Exception {
-        // Given
         securityProperties.getInitializer().setMasterPassword("secret123");
 
-        // When - use reflection to access private method
-        Method getPasswordMethod = MasterInitializer.class.getDeclaredMethod("getPassword");
-        getPasswordMethod.setAccessible(true);
-        String password = (String) getPasswordMethod.invoke(masterInitializer);
+        String password = invokeGetPassword();
 
-        // Then
-        assertEquals("secret123", password);
+        assertThat(password).isEqualTo("secret123");
+        assertThat(workDir.resolve("master-password.txt")).doesNotExist();
     }
 
     @Test
-    void getPassword_generatesRandom() throws Exception {
-        // Given
+    void getPassword_generatesAndPersistsSecureRandomPassword() throws Exception {
         securityProperties.getInitializer().setMasterPassword(null);
 
-        // When
+        String password = invokeGetPassword();
+        Path passwordFile = workDir.resolve("master-password.txt");
+
+        assertThat(password).hasSize(32).matches("[A-Za-z0-9]+");
+        assertThat(passwordFile).exists();
+        assertThat(Files.readString(passwordFile)).isEqualTo(password);
+    }
+
+    @Test
+    void getPassword_reusesExistingGeneratedPassword() throws Exception {
+        securityProperties.getInitializer().setMasterPassword(null);
+
+        String firstPassword = invokeGetPassword();
+        String secondPassword = invokeGetPassword();
+
+        assertThat(secondPassword).isEqualTo(firstPassword);
+    }
+
+    private String invokeGetPassword() throws Exception {
         Method getPasswordMethod = MasterInitializer.class.getDeclaredMethod("getPassword");
         getPasswordMethod.setAccessible(true);
-        String password = (String) getPasswordMethod.invoke(masterInitializer);
-
-        // Then
-        assertNotNull(password);
-        assertEquals(16, password.length());
-        assertTrue(password.chars().allMatch(Character::isLetterOrDigit));
+        return (String) getPasswordMethod.invoke(masterInitializer);
     }
 }

@@ -49,6 +49,20 @@ public class SecurityConfiguration {
 
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE)
+    SecurityWebFilterChain actuatorFilterChain(ServerHttpSecurity http) {
+        http.securityMatcher(pathMatchers("/actuator", "/actuator/**"))
+            .authorizeExchange(authorizeExchangeSpec ->
+                authorizeExchangeSpec.anyExchange().hasRole(SecurityConst.ROLE_MASTER))
+            .csrf(ServerHttpSecurity.CsrfSpec::disable)
+            .anonymous(anonymousSpec -> {
+                anonymousSpec.authorities(SecurityConst.AnonymousUser.Role);
+                anonymousSpec.principal(SecurityConst.AnonymousUser.PRINCIPAL);
+            });
+        return http.build();
+    }
+
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE + 1)
     SecurityWebFilterChain apiFilterChain(ServerHttpSecurity http,
                                           ObjectProvider<SecurityConfigurer> securityConfigurers) {
         // main config
@@ -68,7 +82,7 @@ public class SecurityConfiguration {
     }
 
     @Bean
-    @Order(Ordered.HIGHEST_PRECEDENCE + 1)
+    @Order(Ordered.HIGHEST_PRECEDENCE + 2)
     SecurityWebFilterChain portalFilterChain(ServerHttpSecurity http) {
         var pathMatcher = pathMatchers(HttpMethod.GET, "/**");
         var mediaTypeMatcher = new MediaTypeServerWebExchangeMatcher(MediaType.TEXT_HTML);

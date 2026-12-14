@@ -79,15 +79,15 @@ management:
   endpoints:
     web:
       exposure:
-        include: "*"
+        include: "health,info"
   endpoint:
     health:
       enabled: true
-      show-details: always
+      show-details: when-authorized
       roles:
         - MASTER
     env:
-      enabled: true
+      enabled: false
   info:
     defaults:
       enabled: true
