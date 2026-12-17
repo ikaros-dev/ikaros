@@ -61,6 +61,11 @@ public class AuthorityInitializer {
         }
 
         final String tarFieldValue = String.valueOf(ReflectionUtils.getField(tarField, null));
+        // 跳过 API 根前缀，避免其被持久化为可授予权限而放行整个 API 路径
+        if (SecurityConst.Authorization.Target.API_PREFIX.equals(tarFieldValue)) {
+            log.debug("Skip api prefix target [{}] for it can grant the whole api.", tarFieldValue);
+            return Mono.empty();
+        }
 
         final AuthorityType type = authorityType;
         Class<SecurityConst.Authorization.Authority> authorityClass =

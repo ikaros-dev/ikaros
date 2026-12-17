@@ -1,13 +1,16 @@
 package run.ikaros.server.core.subsonic.service.impl;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
@@ -33,13 +36,16 @@ import run.ikaros.server.core.attachment.service.AttachmentService;
 import run.ikaros.server.core.episode.EpisodeService;
 import run.ikaros.server.core.music.service.MusicService;
 import run.ikaros.server.core.subject.service.SubjectService;
+import run.ikaros.server.core.subsonic.SubsonicAuthenticationException;
 import run.ikaros.server.core.subsonic.SubsonicContext;
 import run.ikaros.server.core.subsonic.service.SubsonicService;
+import run.ikaros.server.core.user.UserService;
 import run.ikaros.server.store.entity.EpisodeListEntity;
 import run.ikaros.server.store.entity.EpisodeListEpisodeEntity;
 import run.ikaros.server.store.repository.EpisodeListEpisodeRepository;
 import run.ikaros.server.store.repository.EpisodeListRepository;
 import run.ikaros.server.store.repository.SubjectRepository;
+import run.ikaros.server.store.repository.UserRepository;
 
 /**
  * Subsonic API 默认服务实现.
@@ -54,6 +60,10 @@ public class DefaultSubsonicService implements SubsonicService {
     private static final String API_VERSION = "1.16.0";
     private static final String SERVER_TYPE = "ikaros";
     private static final String SERVER_VERSION = "1.2.1";
+    /**
+     * Subsonic 客户端对明文密码做十六进制编码时使用的前缀.
+     */
+    private static final String ENC_PASSWORD_PREFIX = "enc:";
 
     private final MusicService musicService;
     private final SubjectService subjectService;
@@ -62,6 +72,14 @@ public class DefaultSubsonicService implements SubsonicService {
     private final AttachmentService attachmentService;
     private final EpisodeListRepository episodeListRepository;
     private final EpisodeListEpisodeRepository episodeListEpisodeRepository;
+    /**
+     * 用户仓储，认证时用于按用户名查询启用且未删除的用户.
+     */
+    private final UserRepository userRepository;
+    /**
+     * 密码编码器，认证时用于比对数据库中保存的 bcrypt 密码.
+     */
+    private final PasswordEncoder passwordEncoder;
 
     public DefaultSubsonicService(MusicService musicService,
                                   SubjectService subjectService,
@@ -69,7 +87,9 @@ public class DefaultSubsonicService implements SubsonicService {
                                   EpisodeService episodeService,
                                   AttachmentService attachmentService,
                                   EpisodeListRepository episodeListRepository,
-                                  EpisodeListEpisodeRepository episodeListEpisodeRepository) {
+                                  EpisodeListEpisodeRepository episodeListEpisodeRepository,
+                                  UserRepository userRepository,
+                                  PasswordEncoder passwordEncoder) {
         this.musicService = musicService;
         this.subjectService = subjectService;
         this.subjectRepository = subjectRepository;
@@ -77,6 +97,8 @@ public class DefaultSubsonicService implements SubsonicService {
         this.attachmentService = attachmentService;
         this.episodeListRepository = episodeListRepository;
         this.episodeListEpisodeRepository = episodeListEpisodeRepository;
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
     }
 
     // ========== 基础方法 ==========
@@ -99,10 +121,36 @@ public class DefaultSubsonicService implements SubsonicService {
 
     @Override
     public Mono<SubsonicContext> authenticate(String username, String password,
-                                              String token, String salt) {
-        // 简化认证：所有请求通过
-        return Mono.just(SubsonicContext.builder()
-            .username(username).authenticated(true).build());
+                                              String token, String salt,
+                                              boolean secureTransport) {
+        if (!StringUtils.hasText(username) || !StringUtils.hasText(password)) {
+            return Mono.error(new SubsonicAuthenticationException());
+        }
+        // Subsonic 的 token/salt 认证需要服务端保存明文或 MD5 密码来校验 md5(password + salt)，
+        // 本系统只保存 bcrypt 密码，无法按该协议计算令牌，因此明确拒绝，避免降级为弱校验.
+        if (StringUtils.hasText(token) || StringUtils.hasText(salt)) {
+            return Mono.error(new SubsonicAuthenticationException());
+        }
+        // 明文密码与 enc: 编码密码都等同于传输明文凭据，只允许在安全传输下使用.
+        if (!secureTransport) {
+            return Mono.error(new SubsonicAuthenticationException());
+        }
+        String rawPassword = decodePassword(password);
+        if (rawPassword == null) {
+            return Mono.error(new SubsonicAuthenticationException());
+        }
+        return userRepository.findByUsernameAndEnableAndDeleteStatus(username, true, false)
+            .switchIfEmpty(Mono.error(SubsonicAuthenticationException::new))
+            .flatMap(userEntity -> {
+                if (!passwordMatches(rawPassword, userEntity.getPassword())) {
+                    return Mono.error(new SubsonicAuthenticationException());
+                }
+                return Mono.just(SubsonicContext.builder()
+                    .userId(userEntity.getId())
+                    .username(username)
+                    .authenticated(true)
+                    .build());
+            });
     }
 
     @Override
@@ -525,5 +573,45 @@ public class DefaultSubsonicService implements SubsonicService {
         long m = (seconds % 3600) / 60;
         long s = seconds % 60;
         return String.format("%02d:%02d:%02d", h, m, s);
+    }
+
+    /**
+     * 解析 Subsonic 请求参数 p：支持明文与 enc: 十六进制编码，编码非法时返回 null.
+     *
+     * @param password 请求参数 p 的原始值
+     * @return 解码后的明文密码；编码非法或为空时返回 null
+     */
+    private String decodePassword(String password) {
+        if (!password.startsWith(ENC_PASSWORD_PREFIX)) {
+            return password;
+        }
+        try {
+            byte[] decoded = HexFormat.of()
+                .parseHex(password.substring(ENC_PASSWORD_PREFIX.length()));
+            return new String(decoded, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            log.warn("Subsonic 认证失败: enc: 密码编码非法");
+            return null;
+        }
+    }
+
+    /**
+     * 使用密码编码器比对明文密码与数据库保存的密码，比对异常时按不匹配处理.
+     *
+     * @param rawPassword    客户端提交的明文密码
+     * @param storedPassword 数据库保存的密码（可能缺少编码前缀）
+     * @return 是否匹配
+     */
+    private boolean passwordMatches(String rawPassword, String storedPassword) {
+        if (!StringUtils.hasText(storedPassword)) {
+            return false;
+        }
+        try {
+            return passwordEncoder.matches(rawPassword,
+                UserService.addEncodingIdPrefixIfNotExists(storedPassword));
+        } catch (RuntimeException e) {
+            log.warn("Subsonic 认证失败: 密码比对异常: {}", e.getMessage());
+            return false;
+        }
     }
 }

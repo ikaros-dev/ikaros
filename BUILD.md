@@ -1,7 +1,7 @@
 # 编译环境
 
 - JDK: 21
-- Gradle: 8.14.5
+- Gradle: 8.14.9
 - SpringBoot: 4.0.1
 - CheckStyle: 14.4.0
 - Vue: 3

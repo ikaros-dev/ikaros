@@ -20,7 +20,7 @@ ikaros:
   plugin:
     runtime-mode: deployment
     plugins-root: ${ikaros.work-dir}/plugins
-    system-version: 1.2.6
+    system-version: 1.2.7
 
   task:
     core-pool-size: 4
@@ -79,15 +79,15 @@ management:
   endpoints:
     web:
       exposure:
-        include: "*"
+        include: "health,info"
   endpoint:
     health:
       enabled: true
-      show-details: always
+      show-details: when-authorized
       roles:
         - MASTER
     env:
-      enabled: true
+      enabled: false
   info:
     defaults:
       enabled: true

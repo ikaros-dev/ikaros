@@ -47,11 +47,12 @@ out/
 /tripartite/
 /original/
 /plugins/
+/tmp/
+/temp/
 
 ### Console ###
 /server/src/main/resources/console/
 /.reasonix/truncated-results/
 /.proxyai/
-/.reasonix/
 /.reasonix/
 /.codebuddy/

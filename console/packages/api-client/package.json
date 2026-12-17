@@ -58,12 +58,12 @@
     "dist"
   ],
   "devDependencies": {
-    "@openapitools/openapi-generator-cli": "^2.39.0",
+    "@openapitools/openapi-generator-cli": "^2.44.1",
     "@types/node": "^18.13.0",
-    "axios": "^1.18.1",
+    "axios": "^1.20.0",
     "bumpp": "^10.4.1",
     "typescript": "^5.9.3",
     "unbuild": "^3.6.1",
-    "vitest": "^3.2.6"
+    "vitest": "^4.1.12"
   }
 }
