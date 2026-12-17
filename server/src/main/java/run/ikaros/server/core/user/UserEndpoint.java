@@ -19,7 +19,11 @@ import run.ikaros.api.constant.OpenApiConst;
 import run.ikaros.api.infra.exception.NotFoundException;
 import run.ikaros.api.infra.utils.UuidV7Utils;
 import run.ikaros.server.endpoint.CoreEndpoint;
+import run.ikaros.server.security.authorization.MasterAuthorityChecker;
 
+/**
+ * 用户管理接口，用户的新增、修改与删除仅允许 MASTER 调用，自服务请使用 UserMeEndpoint。
+ */
 @Slf4j
 @Component
 public class UserEndpoint implements CoreEndpoint {
@@ -58,7 +62,7 @@ public class UserEndpoint implements CoreEndpoint {
             .PUT("/user", this::putUser,
                 builder -> builder.operationId("UpdateUser")
                     .tag(tag)
-                    .description("Update user information.")
+                    .description("Update user information, only MASTER can.")
                     .requestBody(requestBodyBuilder()
                         .required(true).implementation(UpdateUserRequest.class)
                         .description("User update info."))
@@ -70,7 +74,7 @@ public class UserEndpoint implements CoreEndpoint {
             .POST("/user", this::postUser,
                 builder -> builder.operationId("PostUser")
                     .tag(tag)
-                    .description("Create user.")
+                    .description("Create user, only MASTER can.")
                     .requestBody(requestBodyBuilder()
                         .required(true).implementation(CreateUserReqParams.class)
                         .description("User info."))
@@ -79,26 +83,9 @@ public class UserEndpoint implements CoreEndpoint {
                         .description("Create user information success.")
                         .implementation(User.class)))
 
-            .PUT("/user/{username}/role", this::changeRole,
-                builder -> builder.operationId("ChangeUserRole")
-                    .tag(tag).description("Change user role by username and roleId.")
-                    .parameter(Builder.parameterBuilder()
-                        .in(ParameterIn.PATH)
-                        .name("username").implementation(String.class)
-                        .required(true).description("Username for user."))
-                    .parameter(Builder.parameterBuilder()
-                        .in(ParameterIn.DEFAULT)
-                        .name("roleId").implementation(Long.class)
-                        .required(true).description("Id for role."))
-                    .response(responseBuilder()
-                        .responseCode("200")
-                        .description("Change user role success.")
-                        .implementation(Void.class)))
-
-
             .DELETE("/user/id/{id}", this::deleteById,
                 builder -> builder.operationId("DeleteById")
-                    .tag(tag).description("Delete user by id..")
+                    .tag(tag).description("Delete user by id, only MASTER can.")
                     .parameter(Builder.parameterBuilder()
                         .name("id").required(true).in(ParameterIn.PATH)))
             .build();
@@ -124,38 +111,55 @@ public class UserEndpoint implements CoreEndpoint {
             .flatMap(exists -> ServerResponse.ok().bodyValue(exists));
     }
 
-    private Mono<ServerResponse> putUser(ServerRequest request) {
-        return request.bodyToMono(UpdateUserRequest.class)
-            .flatMap(userService::update)
-            .flatMap(user -> ServerResponse.ok().contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(user))
-            .onErrorResume(NotFoundException.class,
-                e -> ServerResponse.status(HttpStatus.NOT_FOUND)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(e.getMessage()))
-            .onErrorResume(IllegalArgumentException.class,
-                e -> ServerResponse.badRequest()
-                    .bodyValue("No user id. exception msg:" + e.getMessage()));
+    Mono<ServerResponse> putUser(ServerRequest request) {
+        return MasterAuthorityChecker.currentAuthentication()
+            .flatMap(authentication -> {
+                if (!MasterAuthorityChecker.isMaster(authentication)) {
+                    return forbidden();
+                }
+                return request.bodyToMono(UpdateUserRequest.class)
+                    .flatMap(userService::update)
+                    .flatMap(user -> ServerResponse.ok()
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .bodyValue(user))
+                    .onErrorResume(NotFoundException.class,
+                        e -> ServerResponse.status(HttpStatus.NOT_FOUND)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .bodyValue(e.getMessage()))
+                    .onErrorResume(IllegalArgumentException.class,
+                        e -> ServerResponse.badRequest()
+                            .bodyValue("No user id. exception msg:" + e.getMessage()));
+            });
     }
 
-    private Mono<ServerResponse> postUser(ServerRequest request) {
-        return request.bodyToMono(CreateUserReqParams.class)
-            .flatMap(userService::create)
-            .flatMap(user -> ServerResponse.ok().bodyValue(user));
+    Mono<ServerResponse> postUser(ServerRequest request) {
+        return MasterAuthorityChecker.currentAuthentication()
+            .flatMap(authentication -> {
+                if (!MasterAuthorityChecker.isMaster(authentication)) {
+                    return forbidden();
+                }
+                return request.bodyToMono(CreateUserReqParams.class)
+                    .flatMap(userService::create)
+                    .flatMap(user -> ServerResponse.ok().bodyValue(user));
+            });
     }
 
-    private Mono<ServerResponse> changeRole(ServerRequest request) {
-        String username = request.pathVariable("username");
-        return Mono.justOrEmpty(request.queryParam("roleId"))
-            .map(UuidV7Utils::fromString)
-            .flatMap(roleId -> userService.changeRole(username, roleId))
-            .then(ServerResponse.ok().build());
+    Mono<ServerResponse> deleteById(ServerRequest request) {
+        return MasterAuthorityChecker.currentAuthentication()
+            .flatMap(authentication -> {
+                if (!MasterAuthorityChecker.isMaster(authentication)) {
+                    return forbidden();
+                }
+                UUID userId = UuidV7Utils.fromString(request.pathVariable("id"));
+                if (userId == null) {
+                    return ServerResponse.badRequest().build();
+                }
+                return userService.deleteById(userId)
+                    .then(ServerResponse.ok().build());
+            });
     }
 
-
-    private Mono<ServerResponse> deleteById(ServerRequest request) {
-        UUID userId = UuidV7Utils.fromString(request.pathVariable("id"));
-        return userService.deleteById(userId)
-            .then(ServerResponse.ok().build());
+    private static Mono<ServerResponse> forbidden() {
+        return ServerResponse.status(HttpStatus.FORBIDDEN).build();
     }
 }

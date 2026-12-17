@@ -49,8 +49,6 @@ public interface UserService {
     Mono<Void> bindTelephone(@NotBlank String username, @NotBlank String telephone,
                              @NotBlank String verificationCode);
 
-    Mono<Void> changeRole(@NotBlank String username, UUID roleId);
-
     Mono<Void> sendVerificationCode(UUID userId, VerificationCodeType type);
 
     Mono<User> create(CreateUserReqParams createUserReqParams);

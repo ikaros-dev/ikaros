@@ -163,23 +163,6 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
-    public Mono<Void> changeRole(String username, UUID roleId) {
-        Assert.hasText(username, "'username' must not blank.");
-        Assert.notNull(roleId, "'roleId' must not null.");
-        // todo impl change role.
-        // return repository.existsByUsername(username)
-        //     .flatMap(r -> r ? roleRepository.existsById(roleId) :
-        //         Mono.error(new NotFoundException("User not exists for username=" + username)))
-        //     .flatMap(r ->
-        //         r ? repository.findByUsernameAndEnableAndDeleteStatus(username, true, false)
-        //             : Mono.error(new NotFoundException("Role not exists for id=" + roleId)))
-        //     .map(userEntity -> userEntity.setRoleId(roleId))
-        //     .flatMap(repository::save)
-        //     .then();
-        return Mono.empty();
-    }
-
-    @Override
     public Mono<Void> sendVerificationCode(UUID userId, VerificationCodeType type) {
         Assert.notNull(userId, "'userId' must not null");
         Assert.notNull(type, "'type' must not null");

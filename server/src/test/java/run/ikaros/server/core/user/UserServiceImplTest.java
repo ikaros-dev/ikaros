@@ -358,18 +358,6 @@ class UserServiceImplTest {
     }
 
     @Test
-    void changeRole_returnsEmpty() {
-        StepVerifier.create(userService.changeRole("user", UuidV7Utils.generateUuid()))
-            .verifyComplete();
-    }
-
-    @Test
-    void changeRole_nullUsername_throwsException() {
-        assertThrows(IllegalArgumentException.class,
-            () -> userService.changeRole(null, UuidV7Utils.generateUuid()));
-    }
-
-    @Test
     void sendVerificationCode_unsupportedEmailType() {
         UUID userId = UuidV7Utils.generateUuid();
 
