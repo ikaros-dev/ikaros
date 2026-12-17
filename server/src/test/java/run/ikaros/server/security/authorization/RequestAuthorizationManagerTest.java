@@ -189,4 +189,84 @@ class RequestAuthorizationManagerTest {
         var ctx = createContext("/api/v1/subject/123", HttpMethod.GET);
         verifyDecision(manager.authorize(Mono.just(auth), ctx), true);
     }
+
+    private String apiAuthority(String target, String author) {
+        return AuthorityType.API.name() + SecurityConst.AUTHORITY_DIVIDE
+            + target + SecurityConst.AUTHORITY_DIVIDE + author;
+    }
+
+    @Test
+    void deny_userTarget_doesNotMatchPluralUsersPath() {
+        var auth = createAuth(apiAuthority(Authorization.Target.API_CORE_USER,
+            Authorization.Authority.HTTP_GET));
+        var ctx = createContext("/api/v1/users", HttpMethod.GET);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), false);
+    }
+
+    @Test
+    void deny_userTarget_doesNotMatchPluralUsersSubPath() {
+        var auth = createAuth(apiAuthority(Authorization.Target.API_CORE_USER,
+            Authorization.Authority.HTTP_ALL));
+        var ctx = createContext("/api/v1/users/123", HttpMethod.GET);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), false);
+    }
+
+    @Test
+    void deny_userTarget_doesNotMatchSimilarPrefixPath() {
+        var auth = createAuth(apiAuthority(Authorization.Target.API_CORE_USER,
+            Authorization.Authority.HTTP_ALL));
+        var ctx = createContext("/api/v1/userc", HttpMethod.GET);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), false);
+    }
+
+    @Test
+    void deny_exactTarget_doesNotMatchSubPath() {
+        var auth = createAuth(apiAuthority(Authorization.Target.API_PREFIX + "/user",
+            Authorization.Authority.HTTP_ALL));
+        var ctx = createContext("/api/v1/user/me", HttpMethod.GET);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), false);
+    }
+
+    @Test
+    void allow_userTarget_matchesExactUserPath() {
+        var auth = createAuth(apiAuthority(Authorization.Target.API_CORE_USER,
+            Authorization.Authority.HTTP_PUT));
+        var ctx = createContext("/api/v1/user", HttpMethod.PUT);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), true);
+    }
+
+    @Test
+    void allow_userTarget_matchesUserMePath() {
+        var auth = createAuth(apiAuthority(Authorization.Target.API_CORE_USER,
+            Authorization.Authority.HTTP_GET));
+        var ctx = createContext("/api/v1/user/me", HttpMethod.GET);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), true);
+    }
+
+    @Test
+    void deny_httpGetAuthority_doesNotAllowPostMethod() {
+        var auth = createAuth(apiAuthority(Authorization.Target.API_CORE_USER,
+            Authorization.Authority.HTTP_GET));
+        var ctx = createContext("/api/v1/user", HttpMethod.POST);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), false);
+    }
+
+    @Test
+    void allow_httpAllAuthority_allowsAnyMethod() {
+        var auth = createAuth(apiAuthority(Authorization.Target.API_CORE_USER,
+            Authorization.Authority.HTTP_ALL));
+        var ctx = createContext("/api/v1/user", HttpMethod.DELETE);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), true);
+    }
+
+    @Test
+    void deny_anonymousUserPrincipal_evenWithGrantedAuthority() {
+        var granted = new java.util.ArrayList<GrantedAuthority>();
+        granted.add(new SimpleGrantedAuthority(apiAuthority(Authorization.Target.API_CORE_USER,
+            Authorization.Authority.HTTP_ALL)));
+        var auth = new UsernamePasswordAuthenticationToken(
+            SecurityConst.AnonymousUser.PRINCIPAL, null, granted);
+        var ctx = createContext("/api/v1/user", HttpMethod.GET);
+        verifyDecision(manager.authorize(Mono.just(auth), ctx), false);
+    }
 }
