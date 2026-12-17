@@ -72,7 +72,7 @@ public final class LocalFilesystemScanTaskHandler {
     }
 
     Mono<Map<String, Object>> handle(BackgroundTask task) {
-        UUID ownerId = uuid(task, "actor_id");
+        UUID ownerId = task.actorId() != null ? task.actorId() : uuid(task, "actor_id");
         UUID sourceId = uuid(task, "source_id");
         UUID scanRunId = uuid(task, "scan_run_id");
         AtomicLong discoveredCount = new AtomicLong();

@@ -113,6 +113,58 @@ class JwtAuthenticationWebFilterTest {
         assertThat(principal.verificationExpiresAt()).isAfter(java.time.Instant.now());
     }
 
+    @Test
+    void rejectsPercentEncodedAndMatrixProtectedPathsWithoutToken() {
+        JwtTokenService tokens = new JwtTokenService("ikaros", "a-development-secret-with-at-least-32-characters",
+            Duration.ofMinutes(15), Duration.ofDays(30));
+        for (String path : new String[] {"/%61pi/resources", "/api;foo/resources", "/api/%75sers"}) {
+            MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.method(org.springframework.http.HttpMethod.GET, java.net.URI.create(path)).build());
+            new JwtAuthenticationWebFilter(tokens, mock(PlatformUserRepository.class)).filter(exchange,
+                mock(WebFilterChain.class)).block();
+            assertThat(exchange.getResponse().getStatusCode().value()).as(path).isEqualTo(401);
+        }
+    }
+
+    @Test
+    void canonicalizesProtectedPathAndOverridesForgedActorHeader() {
+        JwtTokenService tokens = new JwtTokenService("ikaros", "a-development-secret-with-at-least-32-characters",
+            Duration.ofMinutes(15), Duration.ofDays(30));
+        UUID userId = UUID.randomUUID();
+        UUID forgedActor = UUID.randomUUID();
+        String accessToken = tokens.issue(userId, 0L, List.of("resource.read")).accessToken();
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+            MockServerHttpRequest.method(org.springframework.http.HttpMethod.GET, java.net.URI.create("/%61pi/resources"))
+            .header("Authorization", "Bearer " + accessToken)
+            .header("X-Ikaros-Actor-Id", forgedActor.toString()).build());
+        WebFilterChain chain = mock(WebFilterChain.class);
+        when(chain.filter(any())).thenReturn(Mono.empty());
+        PlatformUserRepository users = mock(PlatformUserRepository.class);
+        when(users.findById(userId)).thenReturn(Mono.just(new PlatformUserEntity(userId, "alice", "Alice", null,
+            UserStatus.ACTIVE, java.time.Instant.now(), java.time.Instant.now(), null, 0L, 0L)));
+
+        new JwtAuthenticationWebFilter(tokens, users).filter(exchange, chain).block();
+
+        org.mockito.ArgumentCaptor<org.springframework.web.server.ServerWebExchange> captor =
+            org.mockito.ArgumentCaptor.forClass(org.springframework.web.server.ServerWebExchange.class);
+        org.mockito.Mockito.verify(chain).filter(captor.capture());
+        assertThat(captor.getValue().getRequest().getHeaders().getFirst("X-Ikaros-Actor-Id"))
+            .isEqualTo(userId.toString());
+        assertThat(captor.getValue().getRequest().getHeaders().getFirst("X-Ikaros-Actor-Id"))
+            .isNotEqualTo(forgedActor.toString());
+    }
+
+    @Test
+    void rejectsInvalidPathEncodingBeforeAuthentication() {
+        JwtTokenService tokens = new JwtTokenService("ikaros", "a-development-secret-with-at-least-32-characters",
+            Duration.ofMinutes(15), Duration.ofDays(30));
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+            MockServerHttpRequest.method(org.springframework.http.HttpMethod.GET, java.net.URI.create("/api/%2e%2e/resources")).build());
+        new JwtAuthenticationWebFilter(tokens, mock(PlatformUserRepository.class)).filter(exchange,
+            mock(WebFilterChain.class)).block();
+        assertThat(exchange.getResponse().getStatusCode().value()).isEqualTo(400);
+    }
+
     private void assertUnauthorized(JwtTokenService tokens, PlatformUserRepository users, WebFilterChain chain,
                                     String authorization) {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/resources")

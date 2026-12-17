@@ -64,6 +64,12 @@ public class InMemoryBackgroundTaskService implements BackgroundTaskOperations {
 
     @Override
     public Mono<BackgroundTask> submit(String taskType, Map<String, Object> payload, String idempotencyKey) {
+        return submit(null, taskType, payload, idempotencyKey);
+    }
+
+    @Override
+    public Mono<BackgroundTask> submit(UUID actorId, String taskType, Map<String, Object> payload,
+                                       String idempotencyKey) {
         if (taskType == null || taskType.isBlank()) return Mono.error(new IllegalArgumentException("Task 类型不能为空"));
         String normalizedTaskType = taskType.trim();
         return Mono.fromSupplier(() -> {
@@ -71,14 +77,32 @@ public class InMemoryBackgroundTaskService implements BackgroundTaskOperations {
                 BackgroundTask existing = tasks.values().stream()
                     .filter(task -> task.taskType().equals(normalizedTaskType) && idempotencyKey.equals(task.idempotencyKey()))
                     .findFirst().orElse(null);
-                if (existing != null) return existing;
+                if (existing != null) {
+                    if (actorId != null && existing.actorId() != null && !actorId.equals(existing.actorId())) {
+                        throw new ConflictException("Idempotency-Key 已被其他主体使用");
+                    }
+                    return existing;
+                }
             }
             Instant now = Instant.now();
-            BackgroundTask task = new BackgroundTask(UUID.randomUUID(), normalizedTaskType, TaskStatus.PENDING, payload,
-                idempotencyKey, now, timeoutAt(payload, now), null, null, null, 0, null, Map.of(), Map.of(), now, now, null);
+            Map<String, Object> effectivePayload = bindActor(payload, actorId);
+            BackgroundTask task = new BackgroundTask(UUID.randomUUID(), normalizedTaskType, TaskStatus.PENDING, effectivePayload,
+                idempotencyKey, now, timeoutAt(effectivePayload, now), null, null, null, 0, null, Map.of(), Map.of(), now, now, null,
+                actorId);
             tasks.put(task.id(), task);
             return task;
         });
+    }
+
+    private Map<String, Object> bindActor(Map<String, Object> payload, UUID actorId) {
+        if (actorId == null || payload == null
+            || (!payload.containsKey("actor_id") && !payload.containsKey("requested_by"))) {
+            return payload;
+        }
+        Map<String, Object> bound = new java.util.LinkedHashMap<>(payload);
+        if (bound.containsKey("actor_id")) bound.put("actor_id", actorId.toString());
+        if (bound.containsKey("requested_by")) bound.put("requested_by", actorId.toString());
+        return bound;
     }
 
     @Override
@@ -95,7 +119,7 @@ public class InMemoryBackgroundTaskService implements BackgroundTaskOperations {
                     tasks.replace(task.id(), task, new BackgroundTask(task.id(), task.taskType(), TaskStatus.TIMED_OUT,
                         task.payload(), task.idempotencyKey(), task.availableAt(), task.timeoutAt(), null, null, null,
                         task.attempt(), task.cancelRequestedAt(), task.progress(), Map.of("code", "TASK_TIMEOUT"),
-                        task.createdAt(), observedAt, task.parentTaskId()));
+                        task.createdAt(), observedAt, task.parentTaskId(), task.actorId()));
                 });
             tasks.values().stream()
                 .filter(task -> task.status() == TaskStatus.RUNNING && task.leaseExpiresAt() != null
@@ -105,7 +129,7 @@ public class InMemoryBackgroundTaskService implements BackgroundTaskOperations {
                     finishAttempt(task, "LEASE_LOST", "Lease 已过期");
                     tasks.replace(task.id(), task, new BackgroundTask(task.id(), task.taskType(), TaskStatus.PENDING,
                     task.payload(), task.idempotencyKey(), observedAt, task.timeoutAt(), null, null, null, task.attempt(), task.cancelRequestedAt(),
-                        task.progress(), task.result(), task.createdAt(), observedAt, task.parentTaskId()));
+                        task.progress(), task.result(), task.createdAt(), observedAt, task.parentTaskId(), task.actorId()));
                 });
             return tasks.values().stream()
             .filter(task -> task.status() == TaskStatus.PENDING && !task.availableAt().isAfter(observedAt))
@@ -163,7 +187,8 @@ public class InMemoryBackgroundTaskService implements BackgroundTaskOperations {
             BackgroundTask updated = new BackgroundTask(task.id(), task.taskType(), retryable ? TaskStatus.PENDING : TaskStatus.FAILED,
                 task.payload(), task.idempotencyKey(), availableAt, task.timeoutAt(), retryable ? null : task.leaseOwner(),
                 retryable ? null : task.leaseToken(), retryable ? null : task.leaseExpiresAt(), task.attempt(),
-                task.cancelRequestedAt(), task.progress(), error, task.createdAt(), Instant.now(), task.parentTaskId());
+                task.cancelRequestedAt(), task.progress(), error, task.createdAt(), Instant.now(), task.parentTaskId(),
+                task.actorId());
             tasks.replace(task.id(), task, updated); finishAttempt(task, TaskStatus.FAILED.name(),
                 error == null ? null : String.valueOf(error.get("message"))); return updated;
         });
@@ -186,7 +211,8 @@ public class InMemoryBackgroundTaskService implements BackgroundTaskOperations {
             }
             Instant now = Instant.now();
             BackgroundTask retry = new BackgroundTask(UUID.randomUUID(), old.taskType(), TaskStatus.PENDING, old.payload(),
-                null, now, timeoutAt(old.payload(), now), null, null, null, 0, null, Map.of(), Map.of(), now, now, old.id());
+                null, now, timeoutAt(old.payload(), now), null, null, null, 0, null, Map.of(), Map.of(), now, now, old.id(),
+                old.actorId());
             tasks.put(retry.id(), retry);
             return Mono.just(retry);
         });
@@ -227,7 +253,8 @@ public class InMemoryBackgroundTaskService implements BackgroundTaskOperations {
     private BackgroundTask copy(BackgroundTask old, TaskStatus status, String owner, UUID token, Instant expires,
                                 int attempt, Instant cancelled, Map<String, Object> progress, Map<String, Object> result) {
         return new BackgroundTask(old.id(), old.taskType(), status, old.payload(), old.idempotencyKey(), old.availableAt(), old.timeoutAt(),
-            owner, token, expires, attempt, cancelled, progress, result, old.createdAt(), Instant.now(), old.parentTaskId());
+            owner, token, expires, attempt, cancelled, progress, result, old.createdAt(), Instant.now(), old.parentTaskId(),
+            old.actorId());
     }
 
     private Instant timeoutAt(Map<String, Object> payload, Instant createdAt) {

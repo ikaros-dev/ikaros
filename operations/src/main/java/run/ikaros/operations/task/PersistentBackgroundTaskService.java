@@ -5,6 +5,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.context.annotation.Primary;
@@ -83,17 +84,30 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
 
     @Override
     public Mono<BackgroundTask> submit(String taskType, Map<String, Object> payload, String idempotencyKey) {
+        return submit(null, taskType, payload, idempotencyKey);
+    }
+
+    @Override
+    public Mono<BackgroundTask> submit(UUID actorId, String taskType, Map<String, Object> payload,
+                                       String idempotencyKey) {
         if (taskType == null || taskType.isBlank()) return Mono.error(new IllegalArgumentException("Task 类型不能为空"));
         String normalizedTaskType = taskType.trim();
         Mono<BackgroundTaskEntity> existing = idempotencyKey == null ? Mono.empty()
             : tasks.findByTaskTypeAndIdempotencyKey(normalizedTaskType, idempotencyKey);
-        Mono<TaskSubmission> reused = existing.map(entity -> new TaskSubmission(entity, false));
-        Mono<TaskSubmission> created = Mono.defer(() -> encode(payload).flatMap(json -> {
+        Mono<TaskSubmission> reused = existing.flatMap(entity -> {
+            if (actorId != null && entity.actorId() != null && !actorId.equals(entity.actorId())) {
+                return Mono.error(new ConflictException("Idempotency-Key 已被其他主体使用"));
+            }
+            return Mono.just(new TaskSubmission(entity, false));
+        });
+        Map<String, Object> effectivePayload = bindActor(payload, actorId);
+        Mono<TaskSubmission> created = Mono.defer(() -> encode(effectivePayload).flatMap(json -> {
             Instant now = Instant.now();
-            return tasks.save(new BackgroundTaskEntity(null, normalizedTaskType, TaskStatus.PENDING.name(), json,
-                idempotencyKey, now, timeoutAt(payload, now), null, null, null, 0, null, "{}", "{}", now, now, null))
+            return tasks.save(new BackgroundTaskEntity(null, normalizedTaskType, TaskStatus.PENDING.name(), Json.of(json),
+                idempotencyKey, now, timeoutAt(effectivePayload, now), null, null, null, 0, null, Json.of("{}"), Json.of("{}"),
+                now, now, null, actorId, null))
                 .onErrorResume(DuplicateKeyException.class, error -> tasks
-                    .findByTaskTypeAndIdempotencyKey(taskType, idempotencyKey)
+                    .findByTaskTypeAndIdempotencyKey(normalizedTaskType, idempotencyKey)
                     .switchIfEmpty(Mono.error(error)))
                 .map(saved -> new TaskSubmission(saved, true));
         }));
@@ -104,6 +118,21 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
                     + saved.taskType() + "\",\"status\":\"" + saved.status() + "\"}")).then() : Mono.empty();
             return createdEvent.then(view(saved));
         }).as(transaction::transactional);
+    }
+
+    /**
+     * Actor 信息只能来自认证上下文；HTTP 入口传入的 payload 中若带有 actor 字段，
+     * 必须由服务端覆盖，禁止任务执行时把调用者伪造的 actor 当作归属或审计主体。
+     */
+    private Map<String, Object> bindActor(Map<String, Object> payload, UUID actorId) {
+        if (actorId == null || payload == null
+            || (!payload.containsKey("actor_id") && !payload.containsKey("requested_by"))) {
+            return payload;
+        }
+        Map<String, Object> bound = new LinkedHashMap<>(payload);
+        if (bound.containsKey("actor_id")) bound.put("actor_id", actorId.toString());
+        if (bound.containsKey("requested_by")) bound.put("requested_by", actorId.toString());
+        return bound;
     }
 
     @Override
@@ -130,7 +159,7 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
                 expired.cancelRequestedAt() == null ? TaskStatus.PENDING.name() : TaskStatus.CANCELLED.name(),
                 expired.payload(), expired.idempotencyKey(), observedAt, expired.timeoutAt(), null, null, null,
                 expired.attempt(), expired.cancelRequestedAt(), expired.progress(), expired.result(), expired.createdAt(),
-                Instant.now(), expired.parentTaskId(), expired.version()))
+                Instant.now(), expired.parentTaskId(), expired.actorId(), expired.version()))
                 .flatMap(requeued -> finishAttempt(expired,
                     expired.cancelRequestedAt() == null ? "LEASE_LOST" : TaskStatus.CANCELLED.name(), "Lease 已过期")
                     .then(expired.cancelRequestedAt() == null ? Mono.empty()
@@ -156,9 +185,9 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
               from candidate
              where task.id = candidate.id
          returning task.id, task.task_type, task.status, task.payload, task.idempotency_key,
-                   task.available_at, task.timeout_at, task.lease_owner, task.lease_token,
-                   task.lease_expires_at, task.attempt, task.cancel_requested_at, task.progress,
-                   task.result_summary, task.created_at, task.updated_at, task.parent_task_id, task.version
+                    task.available_at, task.timeout_at, task.lease_owner, task.lease_token,
+                    task.lease_expires_at, task.attempt, task.cancel_requested_at, task.progress,
+                    task.result_summary, task.created_at, task.updated_at, task.parent_task_id, task.actor_id, task.version
             """)
             .bind("runnerId", runnerId)
             .bind("leaseToken", leaseToken)
@@ -170,7 +199,7 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
                 row.get("lease_token", UUID.class), row.get("lease_expires_at", Instant.class), row.get("attempt", Integer.class),
                 row.get("cancel_requested_at", Instant.class), json(row.get("progress")), json(row.get("result_summary")),
                 row.get("created_at", Instant.class), row.get("updated_at", Instant.class), row.get("parent_task_id", UUID.class),
-                row.get("version", Long.class)))
+                row.get("actor_id", UUID.class), row.get("version", Long.class)))
             .one();
     }
 
@@ -186,7 +215,7 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
             .concatMap(task -> tasks.save(new BackgroundTaskEntity(task.id(), task.taskType(), TaskStatus.TIMED_OUT.name(),
                 task.payload(), task.idempotencyKey(), task.availableAt(), task.timeoutAt(), null, null, null, task.attempt(),
                 task.cancelRequestedAt(), task.progress(), Json.of("{\"code\":\"TASK_TIMEOUT\"}"), task.createdAt(),
-                Instant.now(), task.parentTaskId(), task.version()))
+                Instant.now(), task.parentTaskId(), task.actorId(), task.version()))
                 .flatMap(saved -> finishAttempt(task, TaskStatus.TIMED_OUT.name(), "TASK_TIMEOUT")
                     .then(events.append(new EventAppendRequest("operations.background-task.timed-out", 1, "operations", "background_task", saved.id(),
                         "{\"task_id\":\"" + saved.id() + "\",\"attempt_no\":" + saved.attempt() + "}")))))
@@ -234,7 +263,7 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
                 BackgroundTaskEntity failed = new BackgroundTaskEntity(task.id(), task.taskType(),
                     retryable ? TaskStatus.PENDING.name() : TaskStatus.FAILED.name(), task.payload(), task.idempotencyKey(),
                     availableAt, task.timeoutAt(), null, null, null, task.attempt(), task.cancelRequestedAt(), task.progress(), Json.of(json),
-                    task.createdAt(), Instant.now(), task.parentTaskId(), task.version());
+                    task.createdAt(), Instant.now(), task.parentTaskId(), task.actorId(), task.version());
                 return tasks.save(failed).flatMap(saved -> finishAttempt(task, TaskStatus.FAILED.name(), message(error))
                     .then(events.append(new EventAppendRequest("operations.background-task.failed", 1, "operations", "background_task", saved.id(),
                         "{\"task_id\":\"" + saved.id() + "\",\"attempt_no\":" + saved.attempt()
@@ -272,7 +301,8 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
                 }
                 Instant now = Instant.now();
                 return tasks.save(new BackgroundTaskEntity(null, old.taskType(), TaskStatus.PENDING.name(), old.payload(), null,
-                    now, timeoutAtJson(old.payload(), now), null, null, null, 0, null, Json.of("{}"), Json.of("{}"), now, now, old.id()));
+                    now, timeoutAtJson(old.payload(), now), null, null, null, 0, null, Json.of("{}"), Json.of("{}"), now, now, old.id(),
+                    old.actorId()));
             }).flatMap(saved -> events.append(new EventAppendRequest("operations.background-task.retry-requested", 1, "operations", "background_task", saved.parentTaskId(),
                 "{\"task_id\":\"" + saved.parentTaskId() + "\",\"next_attempt_no\":" + (saved.attempt() + 1) + "}")).then(view(saved)))
             .transform(this::translateVersionConflict)
@@ -322,7 +352,8 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
                 mapper.readValue(text(entity.payload()), new TypeReference<>() { }), entity.idempotencyKey(), entity.availableAt(), entity.timeoutAt(),
                 entity.leaseOwner(), entity.leaseToken(), entity.leaseExpiresAt(), entity.attempt(),
                 entity.cancelRequestedAt(), mapper.readValue(text(entity.progress()), new TypeReference<>() { }),
-                mapper.readValue(text(entity.result()), new TypeReference<>() { }), entity.createdAt(), entity.updatedAt(), entity.parentTaskId()));
+                mapper.readValue(text(entity.result()), new TypeReference<>() { }), entity.createdAt(), entity.updatedAt(), entity.parentTaskId(),
+                entity.actorId()));
         } catch (JacksonException | IllegalArgumentException error) {
             return Mono.error(new IllegalStateException("Task 数据损坏", error));
         }
@@ -339,7 +370,7 @@ public class PersistentBackgroundTaskService implements BackgroundTaskOperations
                                       Instant expires, int attempt, Instant cancelled, Json progress, Json result) {
         return new BackgroundTaskEntity(old.id(), old.taskType(), status.name(), old.payload(), old.idempotencyKey(),
             old.availableAt(), old.timeoutAt(), owner, token, expires, attempt, cancelled, progress, result,
-            old.createdAt(), Instant.now(), old.parentTaskId(), old.version());
+            old.createdAt(), Instant.now(), old.parentTaskId(), old.actorId(), old.version());
     }
 
     private <T> Mono<T> translateVersionConflict(Mono<T> operation) {

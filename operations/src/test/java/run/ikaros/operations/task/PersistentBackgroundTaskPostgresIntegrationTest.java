@@ -59,7 +59,7 @@ class PersistentBackgroundTaskPostgresIntegrationTest {
             + "idempotency_key varchar(512), available_at timestamptz not null, timeout_at timestamptz, "
             + "lease_owner varchar(256), lease_token uuid, lease_expires_at timestamptz, attempt integer not null default 0, "
             + "cancel_requested_at timestamptz, progress jsonb not null default '{}'::jsonb, result_summary jsonb not null default '{}'::jsonb, "
-            + "created_at timestamptz not null, updated_at timestamptz not null, parent_task_id uuid, version bigint not null default 0)");
+            + "created_at timestamptz not null, updated_at timestamptz not null, parent_task_id uuid, actor_id uuid, version bigint not null default 0)");
         execute("create table if not exists background_task_attempt (id uuid primary key default gen_random_uuid(), "
             + "task_id uuid not null, attempt_no integer not null, status varchar(32) not null, claimed_by varchar(256), "
             + "lease_expires_at timestamptz, last_heartbeat_at timestamptz, started_at timestamptz, ended_at timestamptz, "
@@ -97,6 +97,17 @@ class PersistentBackgroundTaskPostgresIntegrationTest {
         assertEquals(TaskStatus.RUNNING, service.get(submitted.id()).block().status());
         assertEquals(TaskStatus.SUCCEEDED, service.complete(second.id(), second.leaseToken(), Map.of("ok", true))
             .block().status());
+    }
+
+    @Test
+    void persistsActorIdAndPreservesItThroughClaim() {
+        UUID actorId = UUID.randomUUID();
+        BackgroundTask submitted = service.submit(actorId, "test", Map.of(), "actor-binding").block();
+
+        assertEquals(actorId, submitted.actorId());
+        BackgroundTask claimed = service.claim("runner", Duration.ofMinutes(1)).block();
+        assertEquals(actorId, claimed.actorId());
+        assertEquals(actorId, service.get(submitted.id()).block().actorId());
     }
 
     private void execute(String sql) {
