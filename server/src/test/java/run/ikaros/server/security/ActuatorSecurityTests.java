@@ -23,9 +23,12 @@ import run.ikaros.server.security.authentication.jwt.JwtAuthenticationProvider;
  * Actuator 安全链接口级测试.
  *
  * <p>覆盖匿名访问管理端点返回 401、登录用户可读取 info 与 health、不同 Accept 类型下匿名仍被拒绝。
+ *
  * <p>依赖 Testcontainers 启动临时 PostgreSQL，需要本机具备 Docker 才能运行。
+ *
+ * <p>测试环境不提供 Redis，关闭 Redis 健康检查，避免 /actuator/health 因依赖未启动而返回 503。
  */
-@SpringBootTest
+@SpringBootTest(properties = "management.health.redis.enabled=false")
 @Testcontainers
 @Import(IkarosTestcontainersConfiguration.class)
 @AutoConfigureWebTestClient
