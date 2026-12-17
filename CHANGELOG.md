@@ -4,6 +4,41 @@
 
 # 1.2.7
 
+## 安全修复
+
+- 修复用户管理接口缺少归属校验导致的越权（GHSA-3m53-9875-hm8m）：`PUT/POST /api/v1/user`、`DELETE /api/v1/user/id/{id}` 收紧为仅 MASTER 可调用，自服务资料更新统一走 `/api/v1/user/me`
+- 修复权限校验使用字符串包含匹配导致的提权（GHSA-6p9m-2fww-fq67、GHSA-2467-f7jf-w4hj）：权限目标改为路径段精确匹配、HTTP 方法精确匹配并默认拒绝，`/api/v1` 不再作为可授予权限；用户角色授予与回收收紧为仅 MASTER，角色查询仅 MASTER 或本人
+- 修复 Subsonic REST 接口缺少真实认证导致的匿名访问（GHSA-3r9c-8pcx-4j9m、GHSA-qwx7-wrrw-j2c9）：`/rest/**` 全部方法先认证，密码使用 `PasswordEncoder` 校验，失败统一返回 Subsonic 错误码 40 且不区分用户是否存在；`p` 仅在 HTTPS（或反向代理透传 `X-Forwarded-Proto: https`）下接受，`t/s` 因只保存 bcrypt 密码无法校验而明确拒绝
+- 修复 TOTP 二步验证临时令牌可当作完整访问令牌使用（GHSA-f53w-8grm-pcwq）：JWT 新增 `purpose` 声明隔离 access/refresh/totp，认证过滤器仅接受 `access`
+- 修复 Actuator 管理端点匿名可访问与初始 MASTER 密码泄漏（GHSA-8wch-8qwh-4r87、GHSA-xpr3-8792-cff9、GHSA-fc3f-ghww-2r4r）：`/actuator/**` 增加独立安全链，端点暴露收敛为 `health,info`，健康详情仅授权可见；MASTER 初始密码改为写入仅属主可读写的本地文件，不再输出到日志
+
+## 修复
+
+- 修复登录后访问 `/actuator/info` 返回 401：Actuator 安全链接入 JWT 认证配置器，`info` 与 `health` 对已登录用户开放，其余管理端点仍仅 MASTER 可访问，401 统一返回 JSON
+- 修复刷新令牌在服务重启后签发立即过期访问令牌的问题：令牌有效期改为按配置实时计算
+- 下线未实现且语义不清的 `PUT /api/v1/user/{username}/role` 路由及空实现 `UserService.changeRole`
+
+## 控制台
+
+- 升级运行期 HTTP 依赖：axios 1.22.0、follow-redirects 1.16.3、qs 6.17.2、ip-address 10.7.7、moment 2.31.0
+- 升级 i18n 与 SSR 依赖：vue 3.5.47、@vue/server-renderer 3.5.47、vue-i18n 11.4.29、@intlify/unplugin-vue-i18n 11.2.9，移除 @intlify/shared 9.14.5 旧分支
+- 升级构建与测试工具链：vite 6.4.6、vitest 4.1.12、cross-spawn 7.1.2、shell-quote 1.12.0，tinypool 已从依赖树移除
+- 升级构建资源与 API 生成器依赖：svgo 4.1.0、terser 5.51.4、minimatch 11.0.13、brace-expansion 1.1.22/2.1.8/5.1.5、postcss-selector-parser 7.2.1、source-map-js 1.3.0、baseline-browser-mapping 2.11.44、@openapitools/openapi-generator-cli 2.44.1（basic-ftp 6.2.6、glob 14.0.9）
+- 上述升级关闭全部 Dependabot 告警，`pnpm audit` 无已知漏洞，`pnpm install --frozen-lockfile`、控制台构建与 lint 通过
+
+## 构建与工程质量
+
+- 升级 Gradle Wrapper 至 8.14.9，并为发行包增加官方 SHA-256 校验
+- 补充 Actuator 安全链接口级测试，以及权限校验、用户与角色接口、Subsonic、JWT 用途隔离的单元测试
+- 修正 Checkstyle 违规，保持编译、Checkstyle 与单元测试全部通过
+
+## 兼容性与升级说明
+
+- 本次升级后旧 JWT（不带 `purpose` 声明）一律失效，所有用户需重新登录
+- Subsonic 客户端需使用 HTTPS 下的 `p`（或 `enc:`）密码认证，`t/s` 不再支持；纯 HTTP 部署需启用 TLS 或让反向代理透传 `X-Forwarded-Proto: https`
+- 普通用户调用用户管理、角色管理接口将返回 403，自服务资料更新请使用 `/api/v1/user/me`
+- 已部署实例建议轮换 MASTER 密码并清理历史日志中的随机初始密码
+
 # 1.2.6
 
 ## 前言
