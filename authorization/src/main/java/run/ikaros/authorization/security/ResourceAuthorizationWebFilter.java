@@ -19,6 +19,7 @@ import run.ikaros.authentication.api.AuthenticatedPrincipal;
 import run.ikaros.authentication.api.SecurityVerificationLevel;
 import run.ikaros.authorization.api.PlatformPermission;
 import run.ikaros.common.ForbiddenException;
+import run.ikaros.common.RequestPathCanonicalizer;
 import run.ikaros.operations.api.AuditActorType;
 import run.ikaros.operations.api.AuditEventCommand;
 import run.ikaros.operations.api.AuditResult;
@@ -54,7 +55,12 @@ public class ResourceAuthorizationWebFilter implements WebFilter {
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        String path = exchange.getRequest().getPath().value();
+        String path;
+        try {
+            path = RequestPathCanonicalizer.canonicalize(exchange.getRequest().getPath().value());
+        } catch (IllegalArgumentException invalidPath) {
+            return reject(exchange, HttpStatus.BAD_REQUEST);
+        }
         if (exchange.getRequest().getMethod() == HttpMethod.OPTIONS) return chain.filter(exchange);
         if (isAttachmentContentPath(path) && hasDeliveryGrant(exchange)) return chain.filter(exchange);
         if (!path.startsWith("/api/") || path.equals("/api/health/live") || path.equals("/api/health/ready")
@@ -107,59 +113,110 @@ public class ResourceAuthorizationWebFilter implements WebFilter {
     }
 
     private PlatformPermission permission(String method, String path) {
-        if (path.contains("/roles/") && path.contains("/permissions")) {
-            return PlatformPermission.SYSTEM_ROLE_MANAGE;
+        PlatformPermission taskPermission = backgroundTaskPermission(method, path);
+        if (taskPermission != null) {
+            return taskPermission;
         }
-        if (path.contains("/users/") && path.contains("/roles/")) {
-            return PlatformPermission.SYSTEM_ROLE_MANAGE;
+        boolean read = "GET".equals(method) || "HEAD".equals(method);
+        // Identity and access control: match complete route prefixes, never substrings.
+        if (isPath(path, "/api/users") || isPath(path, "/api/admin/users")) {
+            if (path.contains("/roles")) return PlatformPermission.SYSTEM_ROLE_MANAGE;
+            return read ? PlatformPermission.SYSTEM_USER_READ : PlatformPermission.SYSTEM_USER_MANAGE;
         }
-        if (path.contains("/permissions")) return PlatformPermission.SYSTEM_ROLE_READ;
-        if (path.startsWith("/api/audit-events")) return PlatformPermission.SYSTEM_AUDIT_READ;
-        if (path.contains("/roles")) {
-            return "GET".equals(method) ? PlatformPermission.SYSTEM_ROLE_READ
-                : PlatformPermission.SYSTEM_ROLE_MANAGE;
+        if (isPath(path, "/api/roles") || isPath(path, "/api/admin/roles")) {
+            return read ? PlatformPermission.SYSTEM_ROLE_READ : PlatformPermission.SYSTEM_ROLE_MANAGE;
         }
-        if (path.contains("/sessions")) {
-            return "GET".equals(method) ? PlatformPermission.SYSTEM_SESSION_READ
-                : PlatformPermission.SYSTEM_SESSION_MANAGE;
+        if (isPath(path, "/api/permissions") || isPath(path, "/api/admin/permissions")) {
+            return PlatformPermission.SYSTEM_ROLE_READ;
         }
-        if (path.contains("/users")) {
-            return "GET".equals(method) ? PlatformPermission.SYSTEM_USER_READ
-                : PlatformPermission.SYSTEM_USER_MANAGE;
+        if (isPath(path, "/api/audit-events") || isPath(path, "/api/admin/audit-events")) {
+            return PlatformPermission.SYSTEM_AUDIT_READ;
         }
-        if (path.startsWith("/api/admin/attachments")) return PlatformPermission.STORAGE_ATTACHMENT_MANAGE;
-        if (path.contains("/admin/delivery-providers")) {
-            return "GET".equals(method) ? PlatformPermission.STORAGE_DELIVERY_READ
-                : PlatformPermission.STORAGE_DELIVERY_MANAGE;
+        // Admin observability and maintenance surfaces must never fall back to resource.*.
+        if (isPath(path, "/api/admin/backup")) {
+            return read ? PlatformPermission.BACKUP_READ : PlatformPermission.BACKUP_MANAGE;
         }
-        if (path.contains("/delivery-bindings")) {
-            return "GET".equals(method) ? PlatformPermission.STORAGE_DELIVERY_READ
-                : PlatformPermission.STORAGE_DELIVERY_MANAGE;
+        if (isPath(path, "/api/admin/search")) {
+            return read ? PlatformPermission.SYSTEM_DIAGNOSTICS_READ : PlatformPermission.SYSTEM_DIAGNOSTICS_MANAGE;
         }
+        if (isPath(path, "/api/health/operations")) return PlatformPermission.SYSTEM_DIAGNOSTICS_READ;
+        if (isPath(path, "/api/admin/integration/events")) {
+            return read ? PlatformPermission.INTEGRATION_READ : PlatformPermission.INTEGRATION_MANAGE;
+        }
+        if (isPath(path, "/api/plugins")) {
+            return read ? PlatformPermission.SYSTEM_PLUGIN_READ : PlatformPermission.SYSTEM_PLUGIN_MANAGE;
+        }
+        // Storage administration and maintenance.
+        if (isPath(path, "/api/admin/attachments")) return PlatformPermission.STORAGE_ATTACHMENT_MANAGE;
+        if (isPath(path, "/api/admin/delivery-providers") || path.contains("/delivery-bindings")) {
+            return read ? PlatformPermission.STORAGE_DELIVERY_READ : PlatformPermission.STORAGE_DELIVERY_MANAGE;
+        }
+        if (isPath(path, "/api/admin/storage-providers") || isPath(path, "/api/storage/providers")) {
+            return read ? PlatformPermission.STORAGE_PROVIDER_READ : PlatformPermission.STORAGE_PROVIDER_MANAGE;
+        }
+        if (isPath(path, "/api/storage/gc")) {
+            return read ? PlatformPermission.STORAGE_MAINTENANCE_READ
+                : PlatformPermission.STORAGE_MAINTENANCE_MANAGE;
+        }
+        if (isPath(path, "/api/storage/blobs") || isPath(path, "/api/admin/blobs")) {
+            if (path.endsWith("/actions/verify")) return PlatformPermission.STORAGE_PROVIDER_MANAGE;
+            return read ? PlatformPermission.STORAGE_MAINTENANCE_READ
+                : PlatformPermission.STORAGE_MAINTENANCE_MANAGE;
+        }
+        if (isPath(path, "/api/storage/placements")) return PlatformPermission.STORAGE_TIERING_MANAGE;
         if (path.contains("restore-budget")) return PlatformPermission.STORAGE_TIERING_MANAGE;
-        if (path.startsWith("/api/admin/backup")) return PlatformPermission.STORAGE_RESTORE_MANAGE;
-        if (path.contains("/storage/placements")) return PlatformPermission.STORAGE_TIERING_MANAGE;
+        if (isPath(path, "/api/storage/restore-operations")) return PlatformPermission.STORAGE_RESTORE_MANAGE;
         if (path.contains("/restore-requests")) {
             return "POST".equals(method) && (path.endsWith("/restore-requests")
                 || path.endsWith("/restore-requests/attachments"))
                 ? PlatformPermission.STORAGE_RESTORE_REQUEST : PlatformPermission.STORAGE_RESTORE_READ;
         }
+        // Ingestion owns the whole route family, including metadata sync sources and scan runs.
+        if (isPath(path, "/api/ingestion") || isPath(path, "/api/metadata/sync-sources")) {
+            return read ? PlatformPermission.INGESTION_READ : PlatformPermission.INGESTION_SOURCE_MANAGE;
+        }
+        // Attachment playback sub-resources: only reads may use resource.read.
         if (path.contains("/availability") || path.contains("/delivery-grants")
             || path.contains("/delivery-leases") || path.contains("/content")) {
-            return PlatformPermission.RESOURCE_READ;
+            return read ? PlatformPermission.RESOURCE_READ : PlatformPermission.RESOURCE_WRITE;
         }
-        if (path.contains("/storage/providers") || path.contains("/admin/storage-providers")) {
-            return "GET".equals(method) ? PlatformPermission.STORAGE_PROVIDER_READ
-                : PlatformPermission.STORAGE_PROVIDER_MANAGE;
+        if (isPath(path, "/api/delivery-leases")) {
+            return read ? PlatformPermission.RESOURCE_READ : PlatformPermission.RESOURCE_WRITE;
         }
-        if (path.contains("/admin/blobs")) return PlatformPermission.STORAGE_PROVIDER_READ;
-        if (path.contains("/ingestion/sources")) {
-            return "GET".equals(method) ? PlatformPermission.INGESTION_READ
-                : PlatformPermission.INGESTION_SOURCE_MANAGE;
+        // Unknown admin routes fail closed with an admin-level capability, not resource.*.
+        if (isPath(path, "/api/admin")) {
+            return read ? PlatformPermission.SYSTEM_DIAGNOSTICS_READ : PlatformPermission.SYSTEM_DIAGNOSTICS_MANAGE;
         }
-        if ("GET".equals(method)) return PlatformPermission.RESOURCE_READ;
+        if (read) return PlatformPermission.RESOURCE_READ;
         if ("DELETE".equals(method)) return PlatformPermission.RESOURCE_DELETE;
         return PlatformPermission.RESOURCE_WRITE;
+    }
+
+    private static boolean isPath(String path, String prefix) {
+        return path.equals(prefix) || path.startsWith(prefix + "/");
+    }
+
+    /** 任务是泛化入口，必须使用独立于普通资源的平台任务权限，禁止回退到 resource.read/write。 */
+    private PlatformPermission backgroundTaskPermission(String method, String path) {
+        if (!path.equals("/api/background-tasks") && !path.startsWith("/api/background-tasks/")) {
+            return null;
+        }
+        if ("GET".equals(method)) {
+            return PlatformPermission.PLATFORM_TASK_READ;
+        }
+        if ("DELETE".equals(method) || path.endsWith("/actions/cancel")) {
+            return PlatformPermission.PLATFORM_TASK_CANCEL;
+        }
+        if (path.endsWith("/actions/retry")) {
+            return PlatformPermission.PLATFORM_TASK_RETRY;
+        }
+        if (path.endsWith("/actions/progress")) {
+            return PlatformPermission.PLATFORM_TASK_SUBMIT;
+        }
+        if (path.equals("/api/background-tasks")) {
+            return PlatformPermission.PLATFORM_TASK_SUBMIT;
+        }
+        return PlatformPermission.PLATFORM_TASK_SUBMIT;
     }
 
     private SecurityPolicy policy(PlatformPermission permission) {
@@ -170,7 +227,15 @@ public class ResourceAuthorizationWebFilter implements WebFilter {
             || permission == PlatformPermission.STORAGE_DELIVERY_MANAGE
             || permission == PlatformPermission.STORAGE_TIERING_MANAGE
             || permission == PlatformPermission.STORAGE_RESTORE_MANAGE
-            || permission == PlatformPermission.INGESTION_SOURCE_MANAGE;
+            || permission == PlatformPermission.INGESTION_SOURCE_MANAGE
+            || permission == PlatformPermission.PLATFORM_TASK_SUBMIT
+            || permission == PlatformPermission.PLATFORM_TASK_CANCEL
+            || permission == PlatformPermission.PLATFORM_TASK_RETRY
+            || permission == PlatformPermission.BACKUP_MANAGE
+            || permission == PlatformPermission.STORAGE_MAINTENANCE_MANAGE
+            || permission == PlatformPermission.SYSTEM_DIAGNOSTICS_MANAGE
+            || permission == PlatformPermission.INTEGRATION_MANAGE
+            || permission == PlatformPermission.SYSTEM_PLUGIN_MANAGE;
         SecurityVerificationLevel minimumSvl = permission == PlatformPermission.STORAGE_PROVIDER_MANAGE
             ? (smsOtpEnabled ? SecurityVerificationLevel.SVL_3 : SecurityVerificationLevel.SVL_2)
             : permission == PlatformPermission.SYSTEM_USER_MANAGE

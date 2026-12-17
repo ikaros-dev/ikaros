@@ -15,6 +15,7 @@ import run.ikaros.authentication.PlatformUserRepository;
 import run.ikaros.authentication.UserStatus;
 import run.ikaros.authentication.api.AuthenticatedPrincipal;
 import run.ikaros.authentication.api.SecurityVerificationLevel;
+import run.ikaros.common.RequestPathCanonicalizer;
 
 /** 校验 Bearer access token，并把 JWT 主体暴露给后续过滤器和旧业务控制器。 */
 @Component
@@ -30,7 +31,12 @@ public class JwtAuthenticationWebFilter implements WebFilter {
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        String path = exchange.getRequest().getPath().value();
+        String path;
+        try {
+            path = RequestPathCanonicalizer.canonicalize(exchange.getRequest().getPath().value());
+        } catch (IllegalArgumentException invalidPath) {
+            return reject(exchange, HttpStatus.BAD_REQUEST);
+        }
         if (exchange.getRequest().getMethod() == HttpMethod.OPTIONS) return chain.filter(exchange);
         if (isAttachmentContentPath(path) && hasDeliveryGrant(exchange)) return chain.filter(exchange);
         if (!path.startsWith("/api/") || isPublic(path)) return chain.filter(exchange);
