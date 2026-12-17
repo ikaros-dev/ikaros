@@ -55,6 +55,9 @@ public class DeliveryProviderTaskHandler {
     private Mono<Map<String, Object>> rotate(BackgroundTask task) {
         UUID id = id(task);
         String credentialRef = String.valueOf(task.payload().getOrDefault("credential_ref", ""));
+        if (!credentialRef.isBlank() && !credentialRef.startsWith("secret://")) {
+            return Mono.error(new IllegalArgumentException("credential_ref 必须使用 secret:// URI"));
+        }
         return providers.findById(id).switchIfEmpty(Mono.error(new NotFoundException("Delivery Provider 不存在")))
             .flatMap(provider -> providers.save(new DeliveryProviderEntity(provider.id(), provider.providerKey(), provider.providerType(),
                 provider.displayName(), credentialRef.isBlank() ? provider.credentialRef() : credentialRef, provider.config(), provider.capabilities(),

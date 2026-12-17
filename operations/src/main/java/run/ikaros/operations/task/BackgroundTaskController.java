@@ -13,8 +13,11 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import run.ikaros.authentication.api.AuthenticatedPrincipal;
+import run.ikaros.authorization.api.BackgroundTaskAuthorization;
 import run.ikaros.common.PageResponse;
 import run.ikaros.operations.api.BackgroundTask;
 import run.ikaros.operations.api.TaskStatus;
@@ -24,9 +27,11 @@ import run.ikaros.operations.api.SubmitBackgroundTaskRequest;
 @RequestMapping({"/api/background-tasks"})
 public class BackgroundTaskController {
     private final BackgroundTaskOperations service;
+    private final BackgroundTaskAuthorization authorization;
 
-    public BackgroundTaskController(BackgroundTaskOperations service) {
+    public BackgroundTaskController(BackgroundTaskOperations service, BackgroundTaskAuthorization authorization) {
         this.service = service;
+        this.authorization = authorization;
     }
 
     @GetMapping
@@ -36,13 +41,24 @@ public class BackgroundTaskController {
 
     @PostMapping
     public Mono<ResponseEntity<BackgroundTask>> submit(
+        @RequestHeader("X-Ikaros-Actor-Id") UUID actorId,
         @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
-        @RequestBody SubmitBackgroundTaskRequest request
+        @RequestBody SubmitBackgroundTaskRequest request,
+        ServerWebExchange exchange
     ) {
         if (request == null) {
             return Mono.error(new IllegalArgumentException("Task 请求不能为空"));
         }
-        return service.submit(request.type(), request.payload(), idempotencyKey)
+        AuthenticatedPrincipal principal = exchange.getAttribute(AuthenticatedPrincipal.EXCHANGE_ATTRIBUTE);
+        UUID boundActorId = principal == null ? actorId : principal.actorId();
+        if (boundActorId == null) {
+            return Mono.error(new IllegalStateException("缺少认证主体"));
+        }
+        Mono<Void> authorized = principal == null
+            ? Mono.error(new IllegalStateException("缺少认证主体"))
+            : authorization.requireSubmit(principal.actorId(), principal.verificationLevel(),
+                principal.verificationExpiresAt(), request.type());
+        return authorized.then(Mono.defer(() -> service.submit(boundActorId, request.type(), request.payload(), idempotencyKey)))
             .map(task -> ResponseEntity.accepted()
                 .location(URI.create("/api/background-tasks/" + task.id()))
                 .body(task));

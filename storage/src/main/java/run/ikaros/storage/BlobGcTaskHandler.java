@@ -63,6 +63,7 @@ public class BlobGcTaskHandler {
     }
 
     private UUID actorId(BackgroundTask task) {
+        if (task.actorId() != null) return task.actorId();
         Object value = task.payload().get("requested_by");
         if (value == null) return null;
         try {
