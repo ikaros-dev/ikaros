@@ -141,7 +141,8 @@ public class MasterInitializer {
             if (Files.exists(passwordFile)) {
                 String existingPassword = Files.readString(passwordFile).trim();
                 if (!StringUtils.hasText(existingPassword)) {
-                    throw new IllegalStateException("MASTER password file is empty: " + passwordFile);
+                    throw new IllegalStateException(
+                        "MASTER password file is empty: " + passwordFile);
                 }
                 return existingPassword;
             }
