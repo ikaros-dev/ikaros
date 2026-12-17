@@ -90,12 +90,12 @@
     "sass": "^1.99.0",
     "tailwindcss": "^4.3.0",
     "typescript": "^6.0.3",
-    "vite": "^6.4.3",
+    "vite": "^6.4.6",
     "vite-plugin-compression2": "^2.5.3",
     "vite-plugin-eslint": "^1.8.1",
     "vite-plugin-externals": "^0.6.2",
     "vite-plugin-html": "^3.2.2",
-    "vitest": "^3.2.6",
+    "vitest": "^4.1.12",
     "vue-tsc": "^3.3.0"
   },
   "lint-staged": {

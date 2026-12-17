@@ -64,6 +64,6 @@
     "bumpp": "^10.4.1",
     "typescript": "^5.9.3",
     "unbuild": "^3.6.1",
-    "vitest": "^3.2.6"
+    "vitest": "^4.1.12"
   }
 }
