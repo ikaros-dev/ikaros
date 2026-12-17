@@ -10,10 +10,12 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 import run.ikaros.api.infra.properties.IkarosProperties;
 import run.ikaros.api.infra.utils.UuidV7Utils;
@@ -77,6 +79,36 @@ class MasterInitializerTest {
 
         verify(userService).getUserByUsername("tomoki");
         verify(roleService, never()).save(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void initialize_concurrentCallsShareSingleInitialization() {
+        securityProperties.getInitializer().setDisabled(false);
+        AtomicInteger queryCount = new AtomicInteger();
+        Sinks.One<User> userSink = Sinks.one();
+        when(userService.getUserByUsername("tomoki")).thenAnswer(invocation -> {
+            queryCount.incrementAndGet();
+            return userSink.asMono();
+        });
+        UserEntity userEntity = UserEntity.builder()
+            .username("tomoki")
+            .password("password")
+            .nickname("test")
+            .enable(true)
+            .build();
+        userEntity.setId(UuidV7Utils.generateUuid());
+
+        Mono<Void> initialized = Mono.when(
+            masterInitializer.initialize(), masterInitializer.initialize());
+
+        StepVerifier.create(initialized)
+            .then(() -> {
+                assertThat(queryCount).hasValue(1);
+                userSink.tryEmitValue(new User(userEntity));
+            })
+            .verifyComplete();
+
+        assertThat(queryCount).hasValue(1);
     }
 
     @Test

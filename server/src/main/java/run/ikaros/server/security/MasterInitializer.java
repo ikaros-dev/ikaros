@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -49,6 +50,9 @@ public class MasterInitializer {
     private final RoleService roleService;
     private final UserRoleRepository userRoleRepository;
 
+    /** 正在执行的初始化任务，用于合并并发调用，避免重复创建 MASTER 用户. */
+    private final AtomicReference<Mono<Void>> inFlightInitialization = new AtomicReference<>();
+
     /**
      * 创建 MASTER 初始化器。
      *
@@ -73,6 +77,8 @@ public class MasterInitializer {
     /**
      * 应用启动完成后初始化 MASTER 用户。
      *
+     * <p>并发调用会复用同一个初始化任务，避免重复创建 MASTER 用户。
+     *
      * @return 完成信号
      */
     @EventListener(ApplicationReadyEvent.class)
@@ -81,6 +87,23 @@ public class MasterInitializer {
             log.warn("Skip init master user when ikaros.security.initializer.disabled=true");
             return Mono.empty();
         }
+        return Mono.defer(() -> {
+            while (true) {
+                Mono<Void> current = inFlightInitialization.get();
+                if (current != null) {
+                    return current;
+                }
+                Mono<Void> initialization = doInitialize()
+                    .doFinally(signalType -> inFlightInitialization.set(null))
+                    .cache();
+                if (inFlightInitialization.compareAndSet(null, initialization)) {
+                    return initialization;
+                }
+            }
+        });
+    }
+
+    private Mono<Void> doInitialize() {
         return userService.getUserByUsername(initializer.getMasterUsername())
             .then()
             .onErrorResume(UsernameNotFoundException.class, user ->
