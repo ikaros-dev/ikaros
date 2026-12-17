@@ -61,6 +61,25 @@ public class SecurityConfiguration {
         return http.build();
     }
 
+    /**
+     * Subsonic 兼容接口安全链.
+     * Subsonic REST 接口使用自己协议的 u/p 参数认证，由 SubsonicRouter 完成真实校验，
+     * 因此这里仅放行请求并关闭 CSRF，不复用基于 JWT 的 API 认证链.
+     */
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    SecurityWebFilterChain subsonicFilterChain(ServerHttpSecurity http) {
+        http.securityMatcher(pathMatchers("/rest/**"))
+            .authorizeExchange(authorizeExchangeSpec ->
+                authorizeExchangeSpec.anyExchange().permitAll())
+            .csrf(ServerHttpSecurity.CsrfSpec::disable)
+            .anonymous(anonymousSpec -> {
+                anonymousSpec.authorities(SecurityConst.AnonymousUser.Role);
+                anonymousSpec.principal(SecurityConst.AnonymousUser.PRINCIPAL);
+            });
+        return http.build();
+    }
+
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 1)
     SecurityWebFilterChain apiFilterChain(ServerHttpSecurity http,

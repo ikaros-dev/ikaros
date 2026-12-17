@@ -12,6 +12,7 @@ import org.springframework.web.reactive.function.server.ServerResponse;
 import reactor.core.publisher.Mono;
 import run.ikaros.api.core.subsonic.SubsonicResponse;
 import run.ikaros.api.core.subsonic.SubsonicResponse.SubsonicResponseBody;
+import run.ikaros.server.core.subsonic.SubsonicAuthenticationException;
 import run.ikaros.server.core.subsonic.SubsonicContext;
 import run.ikaros.server.core.subsonic.service.SubsonicService;
 
@@ -24,6 +25,15 @@ import run.ikaros.server.core.subsonic.service.SubsonicService;
 @Slf4j
 @Component
 public class SubsonicRouter implements RouterFunction<ServerResponse> {
+
+    /**
+     * Subsonic 通用错误码.
+     */
+    private static final int ERROR_CODE_GENERIC = 70;
+    /**
+     * 内部错误时对外返回的固定提示，避免在响应中泄露异常细节.
+     */
+    private static final String INTERNAL_ERROR_MESSAGE = "服务器内部错误";
 
     private final SubsonicService subsonicService;
 
@@ -60,20 +70,17 @@ public class SubsonicRouter implements RouterFunction<ServerResponse> {
         String s = request.queryParam("s").orElse("");
         String f = request.queryParam("f").orElse("json");
 
-        // 认证
-        return subsonicService.authenticate(u, p, t, s)
+        // 所有 /rest/** 方法（含 ping、stream、歌单写操作）必须先完成认证，不存在匿名放行分支
+        return subsonicService.authenticate(u, p, t, s, isSecureTransport(request))
             .flatMap(ctx -> processRequest(ctx, method, request))
             .onErrorResume(e -> {
-                log.error("Subsonic API error: {}", e.getMessage());
-                SubsonicResponseBody errBody = SubsonicResponseBody.builder()
-                    .status("failed")
-                    .version("1.16.0")
-                    .type("ikaros")
-                    .serverVersion("1.2.1")
-                    .error(SubsonicResponse.Error.builder()
-                        .code(0).message(e.getMessage()).build())
-                    .build();
-                return formatResponse(errBody, f);
+                if (e instanceof SubsonicAuthenticationException authException) {
+                    log.warn("Subsonic 认证失败: path={}", path);
+                    return formatResponse(errorBody(authException.getCode(),
+                        SubsonicAuthenticationException.WRONG_CREDENTIALS_MESSAGE), f);
+                }
+                log.error("Subsonic API 处理失败: path={}", path, e);
+                return formatResponse(errorBody(ERROR_CODE_GENERIC, INTERNAL_ERROR_MESSAGE), f);
             });
     }
 
@@ -147,12 +154,7 @@ public class SubsonicRouter implements RouterFunction<ServerResponse> {
                 yield subsonicService.scrobble(id, time, submission);
             }
             default -> Mono.just(
-                SubsonicResponseBody.builder()
-                    .status("failed")
-                    .version("1.16.0").type("ikaros").serverVersion("1.2.1")
-                    .error(SubsonicResponse.Error.builder()
-                        .code(70).message("未知方法: " + method).build())
-                    .build()
+                errorBody(ERROR_CODE_GENERIC, "未知方法: " + method)
             );
         };
         return bodyMono.flatMap(body -> formatResponse(body, "json"));
@@ -164,13 +166,8 @@ public class SubsonicRouter implements RouterFunction<ServerResponse> {
                 .contentType(MediaType.parseMediaType("audio/mpeg"))
                 .bodyValue(resource))
             .onErrorResume(e -> {
-                SubsonicResponseBody errBody = SubsonicResponseBody.builder()
-                    .status("failed").version("1.16.0")
-                    .type("ikaros").serverVersion("1.2.1")
-                    .error(SubsonicResponse.Error.builder()
-                        .code(70).message("音频流不可用: " + e.getMessage()).build())
-                    .build();
-                return formatResponse(errBody, "json");
+                log.error("Subsonic 音频流获取失败: id={}", id, e);
+                return formatResponse(errorBody(ERROR_CODE_GENERIC, "音频流不可用"), "json");
             });
     }
 
@@ -180,13 +177,8 @@ public class SubsonicRouter implements RouterFunction<ServerResponse> {
                 .contentType(MediaType.IMAGE_JPEG)
                 .bodyValue(resource))
             .onErrorResume(e -> {
-                SubsonicResponseBody errBody = SubsonicResponseBody.builder()
-                    .status("failed").version("1.16.0")
-                    .type("ikaros").serverVersion("1.2.1")
-                    .error(SubsonicResponse.Error.builder()
-                        .code(70).message("封面不可用: " + e.getMessage()).build())
-                    .build();
-                return formatResponse(errBody, "json");
+                log.error("Subsonic 封面获取失败: id={}", id, e);
+                return formatResponse(errorBody(ERROR_CODE_GENERIC, "封面不可用"), "json");
             });
     }
 
@@ -201,6 +193,43 @@ public class SubsonicRouter implements RouterFunction<ServerResponse> {
         return ServerResponse.ok()
             .contentType(MediaType.APPLICATION_JSON)
             .bodyValue(json);
+    }
+
+    /**
+     * 构造 Subsonic 失败响应体，只使用固定的对外提示，不携带内部异常信息.
+     *
+     * @param code    错误码
+     * @param message 对外提示
+     * @return Subsonic 响应体
+     */
+    private SubsonicResponseBody errorBody(int code, String message) {
+        return SubsonicResponseBody.builder()
+            .status("failed")
+            .version("1.16.0")
+            .type("ikaros")
+            .serverVersion("1.2.1")
+            .error(SubsonicResponse.Error.builder()
+                .code(code).message(message).build())
+            .build();
+    }
+
+    /**
+     * 判断当前请求是否通过安全传输访问.
+     * 优先使用连接自身的 TLS 信息，其次使用请求 scheme，最后兼容反向代理的 X-Forwarded-Proto 头.
+     *
+     * @param request Subsonic 请求
+     * @return 是否为安全传输
+     */
+    private boolean isSecureTransport(ServerRequest request) {
+        if (request.exchange().getRequest().getSslInfo() != null) {
+            return true;
+        }
+        String scheme = request.exchange().getRequest().getURI().getScheme();
+        if ("https".equalsIgnoreCase(scheme)) {
+            return true;
+        }
+        String forwardedProto = request.headers().firstHeader("X-Forwarded-Proto");
+        return forwardedProto != null && "https".equalsIgnoreCase(forwardedProto.trim());
     }
 
     private String extractMethod(String path) {
