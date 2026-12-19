@@ -17,7 +17,7 @@ import run.ikaros.server.store.repository.DelegateBaseRepository;
 
 @Slf4j
 @Configuration(proxyBeanMethods = false)
-@EnableR2dbcAuditing
+@EnableR2dbcAuditing(auditorAwareRef = "ikarosAuditorAware")
 @EnableR2dbcRepositories(
     repositoryBaseClass = DelegateBaseRepository.class,
     basePackages = "run.ikaros.server.store.repository"

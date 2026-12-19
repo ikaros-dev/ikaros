@@ -5,7 +5,9 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 import lombok.Data;
 import lombok.experimental.Accessors;
+import org.springframework.data.annotation.CreatedBy;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.LastModifiedBy;
 import org.springframework.data.annotation.Version;
 import org.springframework.data.relational.core.mapping.Column;
 
@@ -34,7 +36,7 @@ public class BaseEntity {
     /**
      * create record user id.
      */
-    // @CreatedBy
+    @CreatedBy
     @Column("create_uid")
     private UUID createUid;
 
@@ -48,7 +50,7 @@ public class BaseEntity {
     /**
      * record last modified user id.
      */
-    // @LastModifiedBy
+    @LastModifiedBy
     @Column("update_uid")
     private UUID updateUid;
 

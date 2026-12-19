@@ -9,6 +9,10 @@
 - 修复 Subsonic `/rest` 接口认证后缺少授权校验的问题（GHSA-pc9f-5q27-m73p）：认证成功后按方法校验调用者权限，曲库读取复用音乐/主题读取权限，歌单管理使用新增的 `/api/v1/playlist/**` 权限，未授权统一返回 Subsonic 错误码 50
 - 修复 Subsonic 歌单缺少归属校验的问题：新建歌单记录 `create_uid`，列表与详情仅展示本人歌单（MASTER 可查看全部），修改、删除仅创建者或 MASTER 可操作，`owner` 返回真实用户名
 
+## 优化
+
+- 启用 Spring Data R2DBC 审计自动填充实体审计字段：新增时写入创建者 `create_uid` 与更新者 `update_uid`，更新时只刷新 `update_uid`、不覆盖 `create_uid`；未认证或匿名请求不写入，Subsonic 独立认证链路仍沿用显式设置的值
+
 ## 兼容性与升级说明
 
 - 新增 `/api/v1/music/**` 与 `/api/v1/playlist/**` 权限目标；非 MASTER 账号需由管理员给其角色授予对应权限后，才能通过 Subsonic 访问曲库与歌单
