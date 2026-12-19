@@ -6,11 +6,15 @@ import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.userdetails.ReactiveUserDetailsService;
+import org.springframework.security.core.userdetails.User;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -68,6 +72,8 @@ class DefaultSubsonicServiceTest {
     private UserRepository userRepository;
     @Mock
     private PasswordEncoder passwordEncoder;
+    @Mock
+    private ReactiveUserDetailsService userDetailsService;
 
     private DefaultSubsonicService subsonicService;
 
@@ -75,7 +81,7 @@ class DefaultSubsonicServiceTest {
     void setUp() {
         subsonicService = new DefaultSubsonicService(musicService, subjectService,
             subjectRepository, episodeService, attachmentService, episodeListRepository,
-            episodeListEpisodeRepository, userRepository, passwordEncoder);
+            episodeListEpisodeRepository, userRepository, passwordEncoder, userDetailsService);
     }
 
     private UserEntity buildUser() {
@@ -136,6 +142,9 @@ class DefaultSubsonicServiceTest {
         when(userRepository.findByUsernameAndEnableAndDeleteStatus(USERNAME, true, false))
             .thenReturn(Mono.just(userEntity));
         when(passwordEncoder.matches(RAW_PASSWORD, STORED_PASSWORD)).thenReturn(true);
+        when(userDetailsService.findByUsername(USERNAME)).thenReturn(Mono.just(
+            User.withUsername(USERNAME).password(STORED_PASSWORD)
+                .authorities("API&&&&&&/api/v1/subject/**&&&&&&HTTP_GET").build()));
 
         StepVerifier.create(
                 subsonicService.authenticate(USERNAME, RAW_PASSWORD, null, null, true))
@@ -143,6 +152,27 @@ class DefaultSubsonicServiceTest {
                 assertThat(context.isAuthenticated()).isTrue();
                 assertThat(context.getUsername()).isEqualTo(USERNAME);
                 assertThat(context.getUserId()).isEqualTo(userEntity.getId());
+                assertThat(context.getAuthorities())
+                    .containsExactly("API&&&&&&/api/v1/subject/**&&&&&&HTTP_GET");
+            })
+            .verifyComplete();
+    }
+
+    @Test
+    void authenticate_userWithoutRole_shouldSucceedWithEmptyAuthorities() {
+        UserEntity userEntity = buildUser();
+        when(userRepository.findByUsernameAndEnableAndDeleteStatus(USERNAME, true, false))
+            .thenReturn(Mono.just(userEntity));
+        when(passwordEncoder.matches(RAW_PASSWORD, STORED_PASSWORD)).thenReturn(true);
+        when(userDetailsService.findByUsername(USERNAME)).thenReturn(Mono.just(
+            User.withUsername(USERNAME).password(STORED_PASSWORD)
+                .authorities(List.<GrantedAuthority>of()).build()));
+
+        StepVerifier.create(
+                subsonicService.authenticate(USERNAME, RAW_PASSWORD, null, null, true))
+            .assertNext(context -> {
+                assertThat(context.isAuthenticated()).isTrue();
+                assertThat(context.getAuthorities()).isEmpty();
             })
             .verifyComplete();
     }
@@ -161,6 +191,9 @@ class DefaultSubsonicServiceTest {
         when(userRepository.findByUsernameAndEnableAndDeleteStatus(USERNAME, true, false))
             .thenReturn(Mono.just(userEntity));
         when(passwordEncoder.matches(RAW_PASSWORD, STORED_PASSWORD)).thenReturn(true);
+        when(userDetailsService.findByUsername(USERNAME)).thenReturn(Mono.just(
+            User.withUsername(USERNAME).password(STORED_PASSWORD)
+                .authorities(List.<GrantedAuthority>of()).build()));
 
         StepVerifier.create(
                 subsonicService.authenticate(USERNAME, encPassword, null, null, true))

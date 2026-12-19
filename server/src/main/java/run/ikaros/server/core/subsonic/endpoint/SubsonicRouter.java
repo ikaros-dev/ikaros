@@ -13,6 +13,7 @@ import reactor.core.publisher.Mono;
 import run.ikaros.api.core.subsonic.SubsonicResponse;
 import run.ikaros.api.core.subsonic.SubsonicResponse.SubsonicResponseBody;
 import run.ikaros.server.core.subsonic.SubsonicAuthenticationException;
+import run.ikaros.server.core.subsonic.SubsonicAuthorization;
 import run.ikaros.server.core.subsonic.SubsonicContext;
 import run.ikaros.server.core.subsonic.service.SubsonicService;
 
@@ -34,6 +35,10 @@ public class SubsonicRouter implements RouterFunction<ServerResponse> {
      * 内部错误时对外返回的固定提示，避免在响应中泄露异常细节.
      */
     private static final String INTERNAL_ERROR_MESSAGE = "服务器内部错误";
+    /**
+     * 已认证但无权限时对外返回的固定提示.
+     */
+    private static final String NOT_AUTHORIZED_MESSAGE = "无权限执行该操作";
 
     private final SubsonicService subsonicService;
 
@@ -87,6 +92,13 @@ public class SubsonicRouter implements RouterFunction<ServerResponse> {
     private Mono<ServerResponse> processRequest(SubsonicContext ctx,
                                                   String method,
                                                   ServerRequest request) {
+        // 认证只确认调用者身份，仍需按方法校验其是否拥有对应资源的权限
+        if (!SubsonicAuthorization.isAllowed(ctx, method)) {
+            log.warn("Subsonic 授权失败: user={}, method={}",
+                ctx == null ? null : ctx.getUsername(), method);
+            return formatResponse(errorBody(SubsonicAuthorization.NOT_AUTHORIZED_CODE,
+                NOT_AUTHORIZED_MESSAGE), "json");
+        }
         // stream 和 getCoverArt 返回二进制流，单独处理
         if ("stream".equals(method)) {
             String id = request.queryParam("id").orElse("");
@@ -130,21 +142,21 @@ public class SubsonicRouter implements RouterFunction<ServerResponse> {
                     request.queryParam("songCount").orElse("20"));
                 yield subsonicService.search2(query, artistCount, albumCount, songCount);
             }
-            case "getPlaylists" -> subsonicService.getPlaylists();
+            case "getPlaylists" -> subsonicService.getPlaylists(ctx);
             case "getPlaylist" -> {
                 String id = request.queryParam("id").orElse("");
-                yield subsonicService.getPlaylist(id);
+                yield subsonicService.getPlaylist(ctx, id);
             }
             case "createPlaylist" -> {
                 String id = request.queryParam("playlistId").orElse("");
                 String name = request.queryParam("name").orElse("");
                 List<String> songIds =
                     request.queryParams().getOrDefault("songId", List.of());
-                yield subsonicService.createPlaylist(id, name, songIds);
+                yield subsonicService.createPlaylist(ctx, id, name, songIds);
             }
             case "deletePlaylist" -> {
                 String id = request.queryParam("id").orElse("");
-                yield subsonicService.deletePlaylist(id);
+                yield subsonicService.deletePlaylist(ctx, id);
             }
             case "scrobble" -> {
                 String id = request.queryParam("id").orElse("");

@@ -76,6 +76,8 @@ public interface SecurityConst {
             String API_CORE_INDICES = API_PREFIX + "/indices/**";
             String API_CORE_EPISODE = API_PREFIX + "/episode/**";
             String API_CORE_EPISODES = API_PREFIX + "/episodes/**";
+            String API_CORE_MUSIC = API_PREFIX + "/music/**";
+            String API_CORE_PLAYLIST = API_PREFIX + "/playlist/**";
             String API_CORE_AUTHORITY = API_PREFIX + "/authority/**";
             String API_CORE_AUTHORITIES = API_PREFIX + "/authorities/**";
             String API_CORE_COLLECTION = API_PREFIX + "/collection/**";

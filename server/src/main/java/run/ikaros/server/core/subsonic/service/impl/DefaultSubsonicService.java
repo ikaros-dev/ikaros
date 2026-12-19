@@ -7,12 +7,16 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.userdetails.ReactiveUserDetailsService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.ikaros.api.core.music.Music;
 import run.ikaros.api.core.music.Song;
@@ -37,9 +41,11 @@ import run.ikaros.server.core.episode.EpisodeService;
 import run.ikaros.server.core.music.service.MusicService;
 import run.ikaros.server.core.subject.service.SubjectService;
 import run.ikaros.server.core.subsonic.SubsonicAuthenticationException;
+import run.ikaros.server.core.subsonic.SubsonicAuthorization;
 import run.ikaros.server.core.subsonic.SubsonicContext;
 import run.ikaros.server.core.subsonic.service.SubsonicService;
 import run.ikaros.server.core.user.UserService;
+import run.ikaros.server.security.authorization.AuthorityMatcher;
 import run.ikaros.server.store.entity.EpisodeListEntity;
 import run.ikaros.server.store.entity.EpisodeListEpisodeEntity;
 import run.ikaros.server.store.repository.EpisodeListEpisodeRepository;
@@ -80,6 +86,10 @@ public class DefaultSubsonicService implements SubsonicService {
      * 密码编码器，认证时用于比对数据库中保存的 bcrypt 密码.
      */
     private final PasswordEncoder passwordEncoder;
+    /**
+     * 用户详情服务，认证成功后加载用户持有的权限用于接口授权与歌单归属判断.
+     */
+    private final ReactiveUserDetailsService userDetailsService;
 
     public DefaultSubsonicService(MusicService musicService,
                                   SubjectService subjectService,
@@ -89,7 +99,8 @@ public class DefaultSubsonicService implements SubsonicService {
                                   EpisodeListRepository episodeListRepository,
                                   EpisodeListEpisodeRepository episodeListEpisodeRepository,
                                   UserRepository userRepository,
-                                  PasswordEncoder passwordEncoder) {
+                                  PasswordEncoder passwordEncoder,
+                                  ReactiveUserDetailsService userDetailsService) {
         this.musicService = musicService;
         this.subjectService = subjectService;
         this.subjectRepository = subjectRepository;
@@ -99,6 +110,7 @@ public class DefaultSubsonicService implements SubsonicService {
         this.episodeListEpisodeRepository = episodeListEpisodeRepository;
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
+        this.userDetailsService = userDetailsService;
     }
 
     // ========== 基础方法 ==========
@@ -145,11 +157,17 @@ public class DefaultSubsonicService implements SubsonicService {
                 if (!passwordMatches(rawPassword, userEntity.getPassword())) {
                     return Mono.error(new SubsonicAuthenticationException());
                 }
-                return Mono.just(SubsonicContext.builder()
-                    .userId(userEntity.getId())
-                    .username(username)
-                    .authenticated(true)
-                    .build());
+                // 认证通过后加载用户权限，供后续按方法授权和歌单归属判断使用
+                return userDetailsService.findByUsername(username)
+                    .map(userDetails -> SubsonicContext.builder()
+                        .userId(userEntity.getId())
+                        .username(username)
+                        .authenticated(true)
+                        .authorities(userDetails.getAuthorities().stream()
+                            .map(GrantedAuthority::getAuthority)
+                            .collect(Collectors.toUnmodifiableSet()))
+                        .build())
+                    .switchIfEmpty(Mono.error(SubsonicAuthenticationException::new));
             });
     }
 
@@ -393,33 +411,46 @@ public class DefaultSubsonicService implements SubsonicService {
     // ========== 歌单 ==========
 
     @Override
-    public Mono<SubsonicResponseBody> getPlaylists() {
-        return episodeListRepository.findAll()
+    public Mono<SubsonicResponseBody> getPlaylists(SubsonicContext ctx) {
+        Flux<EpisodeListEntity> lists = isMaster(ctx)
+            ? episodeListRepository.findAll()
+            : episodeListRepository.findAllByCreateUid(ctx.getUserId());
+        return lists.concatMap(list -> toPlaylistChild(ctx, list))
             .collectList()
-            .flatMap(lists -> {
-                List<PlaylistChild> playlists = lists.stream()
-                    .map(epList -> PlaylistChild.builder()
-                        .id(epList.getId().toString())
-                        .name(epList.getName())
-                        .comment(epList.getDescription())
-                        .songCount(0)
-                        .owner("admin")
-                        .isPublic(!Boolean.TRUE.equals(epList.getNsfw()))
-                        .build())
-                    .toList();
-                return Mono.just(ok().toBuilder()
-                    .playlists(SubsonicResponse.Playlists.builder()
-                        .playlist(playlists).build())
-                    .build());
-            });
+            .map(playlists -> ok().toBuilder()
+                .playlists(SubsonicResponse.Playlists.builder()
+                    .playlist(playlists).build())
+                .build());
+    }
+
+    /**
+     * 把歌单实体转换为 Subsonic 歌单摘要，owner 使用真实的创建者用户名.
+     *
+     * @param ctx  Subsonic 认证上下文
+     * @param list 歌单实体
+     * @return Subsonic 歌单摘要
+     */
+    private Mono<PlaylistChild> toPlaylistChild(SubsonicContext ctx, EpisodeListEntity list) {
+        return resolveOwnerName(ctx, list).map(owner -> PlaylistChild.builder()
+            .id(list.getId().toString())
+            .name(list.getName())
+            .comment(list.getDescription())
+            .songCount(0)
+            .owner(owner)
+            .isPublic(!Boolean.TRUE.equals(list.getNsfw()))
+            .build());
     }
 
     @Override
-    public Mono<SubsonicResponseBody> getPlaylist(String playlistId) {
+    public Mono<SubsonicResponseBody> getPlaylist(SubsonicContext ctx, String playlistId) {
         UUID id = UuidV7Utils.fromString(playlistId);
         return episodeListRepository.findById(id)
-            .flatMap(epList ->
-                episodeListEpisodeRepository.findAllByEpisodeListId(id)
+            .flatMap(epList -> {
+                if (!canAccessPlaylist(ctx, epList)) {
+                    return Mono.just(err(SubsonicAuthorization.NOT_AUTHORIZED_CODE,
+                        "无权访问该歌单"));
+                }
+                return episodeListEpisodeRepository.findAllByEpisodeListId(id)
                     .collectList()
                     .flatMap(episodes -> {
                         // 收集所有歌曲信息
@@ -436,54 +467,73 @@ public class DefaultSubsonicService implements SubsonicService {
                                     .toList();
                                 long duration = songs.stream()
                                     .mapToLong(SongChild::getDuration).sum();
-                                return Mono.just(ok().toBuilder()
-                                    .playlist(PlaylistWithSongs.builder()
-                                        .id(epList.getId().toString())
-                                        .name(epList.getName())
-                                        .comment(epList.getDescription())
-                                        .songCount(songs.size())
-                                        .duration(formatDuration(duration))
-                                        .owner("admin")
-                                        .isPublic(!Boolean.TRUE.equals(epList.getNsfw()))
-                                        .entry(songs)
-                                        .build())
-                                    .build());
+                                return resolveOwnerName(ctx, epList).map(owner ->
+                                    ok().toBuilder()
+                                        .playlist(PlaylistWithSongs.builder()
+                                            .id(epList.getId().toString())
+                                            .name(epList.getName())
+                                            .comment(epList.getDescription())
+                                            .songCount(songs.size())
+                                            .duration(formatDuration(duration))
+                                            .owner(owner)
+                                            .isPublic(!Boolean.TRUE.equals(epList.getNsfw()))
+                                            .entry(songs)
+                                            .build())
+                                        .build());
                             }));
-                    }))
+                    });
+            })
             .switchIfEmpty(Mono.just(err(70, "未找到歌单: " + playlistId)));
     }
 
     @Override
-    public Mono<SubsonicResponseBody> createPlaylist(String playlistId, String name,
+    public Mono<SubsonicResponseBody> createPlaylist(SubsonicContext ctx, String playlistId,
+                                                     String name,
                                                      List<String> songIds) {
         if (StringUtils.hasText(playlistId)) {
-            // 更新已有歌单
+            // 更新已有歌单：仅创建者或 MASTER 可修改
             UUID id = UuidV7Utils.fromString(playlistId);
             return episodeListRepository.findById(id)
                 .flatMap(existing -> {
+                    if (!canAccessPlaylist(ctx, existing)) {
+                        return Mono.just(err(SubsonicAuthorization.NOT_AUTHORIZED_CODE,
+                            "无权修改该歌单"));
+                    }
                     existing.setName(name);
+                    existing.setUpdateUid(ctx.getUserId());
                     return episodeListRepository.save(existing)
-                        .flatMap(saved -> updatePlaylistSongs(id, songIds));
+                        .flatMap(saved -> updatePlaylistSongs(id, songIds))
+                        .then(Mono.just(ok()));
                 })
-                .then(Mono.just(ok()));
+                .switchIfEmpty(Mono.just(err(70, "未找到歌单: " + playlistId)));
         }
-        // 新建歌单
+        // 新建歌单：记录创建者为归属人
         EpisodeListEntity newList = EpisodeListEntity.builder()
             .name(name)
             .description("")
             .nsfw(false)
             .build();
         newList.setId(UuidV7Utils.generateUuid());
+        newList.setCreateUid(ctx.getUserId());
+        newList.setUpdateUid(ctx.getUserId());
         return episodeListRepository.save(newList)
             .flatMap(saved -> updatePlaylistSongs(saved.getId(), songIds))
             .then(Mono.just(ok()));
     }
 
     @Override
-    public Mono<SubsonicResponseBody> deletePlaylist(String playlistId) {
+    public Mono<SubsonicResponseBody> deletePlaylist(SubsonicContext ctx, String playlistId) {
         UUID id = UuidV7Utils.fromString(playlistId);
-        return episodeListRepository.deleteById(id)
-            .then(Mono.just(ok()));
+        return episodeListRepository.findById(id)
+            .flatMap(existing -> {
+                if (!canAccessPlaylist(ctx, existing)) {
+                    return Mono.just(err(SubsonicAuthorization.NOT_AUTHORIZED_CODE,
+                        "无权删除该歌单"));
+                }
+                return episodeListRepository.deleteById(id)
+                    .then(Mono.just(ok()));
+            })
+            .switchIfEmpty(Mono.just(err(70, "未找到歌单: " + playlistId)));
     }
 
     // ========== 播放记录 ==========
@@ -566,6 +616,54 @@ public class DefaultSubsonicService implements SubsonicService {
                     return e;
                 }).toList()))
             .then();
+    }
+
+    /**
+     * 判断认证上下文是否持有 MASTER 全权限.
+     *
+     * @param ctx Subsonic 认证上下文
+     * @return true 表示拥有 MASTER 全权限
+     */
+    private boolean isMaster(SubsonicContext ctx) {
+        return ctx != null && AuthorityMatcher.isMaster(ctx.getAuthorities());
+    }
+
+    /**
+     * 判断认证用户是否可以访问指定歌单.
+     * MASTER 可以访问全部歌单；其他用户只能访问自己创建的歌单，历史无归属歌单仅 MASTER 可访问.
+     *
+     * @param ctx  Subsonic 认证上下文
+     * @param list 歌单实体
+     * @return true 表示允许访问
+     */
+    private boolean canAccessPlaylist(SubsonicContext ctx, EpisodeListEntity list) {
+        if (ctx == null || list == null) {
+            return false;
+        }
+        if (isMaster(ctx)) {
+            return true;
+        }
+        return ctx.getUserId() != null && ctx.getUserId().equals(list.getCreateUid());
+    }
+
+    /**
+     * 解析歌单的创建者用户名，历史无归属歌单沿用原有展示名称 admin.
+     *
+     * @param ctx  Subsonic 认证上下文
+     * @param list 歌单实体
+     * @return 歌单 owner 展示名称
+     */
+    private Mono<String> resolveOwnerName(SubsonicContext ctx, EpisodeListEntity list) {
+        UUID creatorId = list.getCreateUid();
+        if (creatorId == null) {
+            return Mono.just("admin");
+        }
+        if (creatorId.equals(ctx.getUserId())) {
+            return Mono.just(ctx.getUsername());
+        }
+        return userRepository.findById(creatorId)
+            .map(user -> user.getUsername())
+            .defaultIfEmpty("admin");
     }
 
     private String formatDuration(long seconds) {

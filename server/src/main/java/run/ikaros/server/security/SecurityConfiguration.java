@@ -88,7 +88,7 @@ public class SecurityConfiguration {
 
     /**
      * Subsonic 兼容接口安全链.
-     * Subsonic REST 接口使用自己协议的 u/p 参数认证，由 SubsonicRouter 完成真实校验，
+     * Subsonic REST 接口使用自己协议的 u/p 参数认证，由 SubsonicRouter 完成真实校验与授权，
      * 因此这里仅放行请求并关闭 CSRF，不复用基于 JWT 的 API 认证链.
      */
     @Bean
