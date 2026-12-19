@@ -78,24 +78,41 @@ public interface SubsonicService {
 
     /**
      * getPlaylists — 获取歌单列表.
+     *
+     * @param ctx 已认证的 Subsonic 请求上下文
+     * @return 当前用户可见的歌单列表
      */
-    Mono<SubsonicResponseBody> getPlaylists();
+    Mono<SubsonicResponseBody> getPlaylists(SubsonicContext ctx);
 
     /**
      * getPlaylist — 获取歌单详情（含歌曲）.
+     *
+     * @param ctx        已认证的 Subsonic 请求上下文
+     * @param playlistId 歌单 ID
+     * @return 歌单详情
      */
-    Mono<SubsonicResponseBody> getPlaylist(String playlistId);
+    Mono<SubsonicResponseBody> getPlaylist(SubsonicContext ctx, String playlistId);
 
     /**
      * createPlaylist — 创建或更新歌单.
+     *
+     * @param ctx        已认证的 Subsonic 请求上下文
+     * @param playlistId 歌单 ID，为空时表示新建
+     * @param name       歌单名称
+     * @param songIds    歌曲 ID 列表
+     * @return 操作结果
      */
-    Mono<SubsonicResponseBody> createPlaylist(String playlistId, String name,
+    Mono<SubsonicResponseBody> createPlaylist(SubsonicContext ctx, String playlistId, String name,
                                                java.util.List<String> songIds);
 
     /**
      * deletePlaylist — 删除歌单.
+     *
+     * @param ctx        已认证的 Subsonic 请求上下文
+     * @param playlistId 歌单 ID
+     * @return 操作结果
      */
-    Mono<SubsonicResponseBody> deletePlaylist(String playlistId);
+    Mono<SubsonicResponseBody> deletePlaylist(SubsonicContext ctx, String playlistId);
 
     /**
      * scrobble — 记录播放.
