@@ -11,6 +11,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
@@ -36,6 +37,8 @@ public class GlobalExceptionHandlerConfig implements WebFilter {
                 e1 -> writeResponse(exchange.getResponse(), e1, HttpStatus.NOT_FOUND))
             .onErrorResume(AuthenticationException.class,
                 e3 -> writeResponse(exchange.getResponse(), e3, HttpStatus.FORBIDDEN))
+            .onErrorResume(AccessDeniedException.class,
+                e -> writeResponse(exchange.getResponse(), e, HttpStatus.FORBIDDEN))
             .onErrorResume(PluginRuntimeException.class,
                 e4 -> writeResponse(exchange.getResponse(), e4, HttpStatus.BAD_REQUEST))
             .onErrorResume(IllegalArgumentException.class,

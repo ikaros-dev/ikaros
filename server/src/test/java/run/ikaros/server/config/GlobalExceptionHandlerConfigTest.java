@@ -8,6 +8,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.springframework.http.HttpStatus;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
@@ -47,5 +51,18 @@ class GlobalExceptionHandlerConfigTest {
             .verifyComplete();
 
         verify(chain).filter(exchange);
+    }
+
+    @Test
+    void filter_accessDenied_shouldReturnForbidden() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+            MockServerHttpRequest.get("/api/v1/role/authorities").build());
+        WebFilterChain chain = (currentExchange) ->
+            Mono.error(new AccessDeniedException("denied"));
+
+        StepVerifier.create(filter.filter(exchange, chain))
+            .verifyComplete();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
 }
