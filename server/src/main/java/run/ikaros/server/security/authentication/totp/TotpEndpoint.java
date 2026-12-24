@@ -2,6 +2,7 @@ package run.ikaros.server.security.authentication.totp;
 
 import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
 import static org.springdoc.core.fn.builders.requestbody.Builder.requestBodyBuilder;
+import static run.ikaros.server.core.user.UserService.addEncodingIdPrefixIfNotExists;
 
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -13,6 +14,7 @@ import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.userdetails.ReactiveUserDetailsService;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
@@ -21,6 +23,7 @@ import reactor.core.publisher.Mono;
 import run.ikaros.api.constant.OpenApiConst;
 import run.ikaros.api.infra.exception.NotFoundException;
 import run.ikaros.api.infra.exception.security.InvalidTokenException;
+import run.ikaros.api.infra.exception.security.PasswordNotMatchingException;
 import run.ikaros.server.endpoint.CoreEndpoint;
 import run.ikaros.server.security.authentication.jwt.JwtAuthenticationProvider;
 import run.ikaros.server.store.entity.UserTotpEntity;
@@ -35,6 +38,8 @@ public class TotpEndpoint implements CoreEndpoint {
     private final JwtAuthenticationProvider jwtAuthenticationProvider;
     private final ReactiveUserDetailsService userDetailsService;
     private final UserRepository userRepository;
+    /** 密码编码器，用于校验关闭二步验证时提交的当前密码. */
+    private final PasswordEncoder passwordEncoder;
 
     /**
      * Construct.
@@ -43,12 +48,14 @@ public class TotpEndpoint implements CoreEndpoint {
                         UserTotpRepository userTotpRepository,
                         JwtAuthenticationProvider jwtAuthenticationProvider,
                         ReactiveUserDetailsService userDetailsService,
-                        UserRepository userRepository) {
+                        UserRepository userRepository,
+                        PasswordEncoder passwordEncoder) {
         this.totpService = totpService;
         this.userTotpRepository = userTotpRepository;
         this.jwtAuthenticationProvider = jwtAuthenticationProvider;
         this.userDetailsService = userDetailsService;
         this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
     }
 
     @Override
@@ -70,7 +77,7 @@ public class TotpEndpoint implements CoreEndpoint {
             .POST("/security/auth/totp/setup", this::setup,
                 builder -> builder.operationId("SetupTotp")
                     .tag(tag)
-                    .description("生成新的TOTP密钥和otpauth URI（需要先登录）")
+                    .description("生成新的TOTP密钥和otpauth URI（需要先登录，已启用二步验证时需先关闭）")
                     .response(responseBuilder()
                         .implementation(TotpSetupResponse.class)))
             // 验证并启用TOTP
@@ -151,28 +158,30 @@ public class TotpEndpoint implements CoreEndpoint {
      */
     private Mono<ServerResponse> setup(ServerRequest request) {
         return getCurrentUsername()
-            .flatMap(username -> {
-                String secret = totpService.generateSecret();
-                String otpAuthUri = totpService.generateOtpAuthUri(username, secret);
-                // 持久化密钥
-                return getCurrentUserId()
-                    .flatMap(userId -> userTotpRepository.findByUserId(userId)
-                        .defaultIfEmpty(new UserTotpEntity())
-                        .flatMap(existing -> {
-                            existing.setUserId(userId);
-                            existing.setSecret(secret);
-                            existing.setEnabled(false);
-                            if (existing.getCreateTime() == null) {
-                                existing.setCreateTime(java.time.LocalDateTime.now());
-                            }
-                            existing.setUpdateTime(java.time.LocalDateTime.now());
-                            return userTotpRepository.save(existing);
-                        }))
-                    .thenReturn(TotpSetupResponse.builder()
-                        .secret(secret)
-                        .otpAuthUri(otpAuthUri)
-                        .build());
-            })
+            .flatMap(username -> getCurrentUserId()
+                .flatMap(userId -> userTotpRepository.findByUserId(userId)
+                    .defaultIfEmpty(new UserTotpEntity())
+                    .flatMap(existing -> {
+                        if (Boolean.TRUE.equals(existing.getEnabled())) {
+                            return Mono.<TotpSetupResponse>error(new IllegalStateException(
+                                "TOTP is already enabled, please disable it first"));
+                        }
+                        String secret = totpService.generateSecret();
+                        // 持久化密钥
+                        existing.setUserId(userId);
+                        existing.setSecret(secret);
+                        existing.setEnabled(false);
+                        if (existing.getCreateTime() == null) {
+                            existing.setCreateTime(java.time.LocalDateTime.now());
+                        }
+                        existing.setUpdateTime(java.time.LocalDateTime.now());
+                        String otpAuthUri = totpService.generateOtpAuthUri(username, secret);
+                        return userTotpRepository.save(existing)
+                            .thenReturn(TotpSetupResponse.builder()
+                                .secret(secret)
+                                .otpAuthUri(otpAuthUri)
+                                .build());
+                    })))
             .flatMap(resp -> ServerResponse.ok().bodyValue(resp));
     }
 
@@ -202,15 +211,21 @@ public class TotpEndpoint implements CoreEndpoint {
      */
     private Mono<ServerResponse> disable(ServerRequest request) {
         String password = request.queryParam("password").orElse(null);
-        if (password == null) {
+        if (password == null || password.isBlank()) {
             return Mono.error(new IllegalArgumentException("password is required"));
         }
-        return getCurrentUserId()
-            .flatMap(userId -> userTotpRepository.findByUserId(userId)
-                .switchIfEmpty(Mono.error(new NotFoundException(
-                    "TOTP not configured"))))
-            .flatMap(totpEntity -> userTotpRepository.deleteById(totpEntity.getId())
-                .then(Mono.just(totpEntity)))
+        return getCurrentUsername()
+            .flatMap(username -> userRepository
+                .findByUsernameAndEnableAndDeleteStatus(username, true, false))
+            .switchIfEmpty(Mono.error(new NotFoundException("User not found")))
+            .filter(userEntity -> passwordEncoder.matches(password,
+                addEncodingIdPrefixIfNotExists(userEntity.getPassword())))
+            .switchIfEmpty(Mono.error(
+                new PasswordNotMatchingException("Current password is incorrect")))
+            .flatMap(userEntity -> userTotpRepository.findByUserId(userEntity.getId()))
+            .switchIfEmpty(Mono.error(new NotFoundException(
+                "TOTP not configured")))
+            .flatMap(totpEntity -> userTotpRepository.deleteById(totpEntity.getId()))
             .then(ServerResponse.ok().bodyValue("TOTP disabled"));
     }
 
