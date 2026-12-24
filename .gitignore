@@ -49,6 +49,8 @@ out/
 /plugins/
 /tmp/
 /temp/
+/.tmp-ci-artifact/
+/.m2-repository/
 
 ### Console ###
 /server/src/main/resources/console/
