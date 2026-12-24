@@ -11,6 +11,10 @@
 - 修复角色管理权限越权问题（GHSA-wp9h-q25v-44jf）：角色权限授予/回收、角色增改删以及权限增删接口仅允许 MASTER 调用，避免仅拥有角色管理权限的账号给自己的角色授予 ALL 权限
 - 角色权限服务层补充防御性校验：变更角色权限前再次校验调用者为 MASTER、目标角色与权限均存在，已存在的关联不会重复插入
 
+## 控制台
+
+- 升级开发依赖修复 4 个 Dependabot 告警：es-toolkit 1.46.1 → 1.54.0，domutils 2.8.0/3.2.2 → 4.1.2；`pnpm audit` 无已知漏洞，控制台与 API 客户端构建通过
+
 ## 兼容性与升级说明
 
 - `POST /api/v1/security/auth/totp/disable` 不再接受 URL query 中的 `password`，请改为发送 JSON 请求体 `{"password":"..."}`
