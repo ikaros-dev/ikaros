@@ -40,6 +40,8 @@ import {
 // @ts-ignore
 import { JwtApplyResponse } from "../models";
 // @ts-ignore
+import { TotpDisableParam } from "../models";
+// @ts-ignore
 import { TotpSetupResponse } from "../models";
 // @ts-ignore
 import { TotpStatusResponse } from "../models";
@@ -54,15 +56,17 @@ export const V1SecurityAuthTotpApiAxiosParamCreator = function (
 ) {
   return {
     /**
-     * 禁用二步验证（需要先登录，需验证当前密码）
-     * @param {any} [password] 当前登录密码
+     * 禁用二步验证（需要先登录，需在请求体提供当前密码）
+     * @param {TotpDisableParam} totpDisableParam
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     disableTotp: async (
-      password?: any,
+      totpDisableParam: TotpDisableParam,
       options: AxiosRequestConfig = {},
     ): Promise<RequestArgs> => {
+      // verify required parameter 'totpDisableParam' is not null or undefined
+      assertParamExists("disableTotp", "totpDisableParam", totpDisableParam);
       const localVarPath = `/api/v1/security/auth/totp/disable`;
       // use dummy base URL string because the URL constructor only accepts absolute URLs.
       const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -87,9 +91,7 @@ export const V1SecurityAuthTotpApiAxiosParamCreator = function (
       // http bearer authentication required
       await setBearerAuthToObject(localVarHeaderParameter, configuration);
 
-      if (password !== undefined) {
-        localVarQueryParameter["password"] = password;
-      }
+      localVarHeaderParameter["Content-Type"] = "application/json";
 
       setSearchParams(localVarUrlObj, localVarQueryParameter);
       let headersFromBaseOptions =
@@ -99,6 +101,11 @@ export const V1SecurityAuthTotpApiAxiosParamCreator = function (
         ...headersFromBaseOptions,
         ...options.headers,
       };
+      localVarRequestOptions.data = serializeDataIfNeeded(
+        totpDisableParam,
+        localVarRequestOptions,
+        configuration,
+      );
 
       return {
         url: toPathString(localVarUrlObj),
@@ -320,19 +327,19 @@ export const V1SecurityAuthTotpApiFp = function (
     V1SecurityAuthTotpApiAxiosParamCreator(configuration);
   return {
     /**
-     * 禁用二步验证（需要先登录，需验证当前密码）
-     * @param {any} [password] 当前登录密码
+     * 禁用二步验证（需要先登录，需在请求体提供当前密码）
+     * @param {TotpDisableParam} totpDisableParam
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     async disableTotp(
-      password?: any,
+      totpDisableParam: TotpDisableParam,
       options?: AxiosRequestConfig,
     ): Promise<
       (axios?: AxiosInstance, basePath?: string) => AxiosPromise<any>
     > {
       const localVarAxiosArgs = await localVarAxiosParamCreator.disableTotp(
-        password,
+        totpDisableParam,
         options,
       );
       return createRequestFunction(
@@ -450,17 +457,17 @@ export const V1SecurityAuthTotpApiFactory = function (
   const localVarFp = V1SecurityAuthTotpApiFp(configuration);
   return {
     /**
-     * 禁用二步验证（需要先登录，需验证当前密码）
+     * 禁用二步验证（需要先登录，需在请求体提供当前密码）
      * @param {V1SecurityAuthTotpApiDisableTotpRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     disableTotp(
-      requestParameters: V1SecurityAuthTotpApiDisableTotpRequest = {},
+      requestParameters: V1SecurityAuthTotpApiDisableTotpRequest,
       options?: AxiosRequestConfig,
     ): AxiosPromise<any> {
       return localVarFp
-        .disableTotp(requestParameters.password, options)
+        .disableTotp(requestParameters.totpDisableParam, options)
         .then((request) => request(axios, basePath));
     },
     /**
@@ -521,11 +528,11 @@ export const V1SecurityAuthTotpApiFactory = function (
  */
 export interface V1SecurityAuthTotpApiDisableTotpRequest {
   /**
-   * 当前登录密码
-   * @type {any}
+   *
+   * @type {TotpDisableParam}
    * @memberof V1SecurityAuthTotpApiDisableTotp
    */
-  readonly password?: any;
+  readonly totpDisableParam: TotpDisableParam;
 }
 
 /**
@@ -564,18 +571,18 @@ export interface V1SecurityAuthTotpApiValidateTotpRequest {
  */
 export class V1SecurityAuthTotpApi extends BaseAPI {
   /**
-   * 禁用二步验证（需要先登录，需验证当前密码）
+   * 禁用二步验证（需要先登录，需在请求体提供当前密码）
    * @param {V1SecurityAuthTotpApiDisableTotpRequest} requestParameters Request parameters.
    * @param {*} [options] Override http request option.
    * @throws {RequiredError}
    * @memberof V1SecurityAuthTotpApi
    */
   public disableTotp(
-    requestParameters: V1SecurityAuthTotpApiDisableTotpRequest = {},
+    requestParameters: V1SecurityAuthTotpApiDisableTotpRequest,
     options?: AxiosRequestConfig,
   ) {
     return V1SecurityAuthTotpApiFp(this.configuration)
-      .disableTotp(requestParameters.password, options)
+      .disableTotp(requestParameters.totpDisableParam, options)
       .then((request) => request(this.axios, this.basePath));
   }
 

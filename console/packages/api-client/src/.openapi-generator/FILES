@@ -80,6 +80,7 @@ models/subject-tag.ts
 models/subject.ts
 models/tag.ts
 models/task-entity.ts
+models/totp-disable-param.ts
 models/totp-setup-response.ts
 models/totp-status-response.ts
 models/totp-validate-param.ts
