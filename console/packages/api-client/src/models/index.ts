@@ -40,6 +40,7 @@ export * from "./subject-sync";
 export * from "./subject-tag";
 export * from "./tag";
 export * from "./task-entity";
+export * from "./totp-disable-param";
 export * from "./totp-setup-response";
 export * from "./totp-status-response";
 export * from "./totp-validate-param";

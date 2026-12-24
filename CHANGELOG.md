@@ -7,6 +7,11 @@
 ## 安全修复
 
 - 修复 TOTP 二步验证关闭与重置接口缺少凭据校验的问题（GHSA-qf5j-qcrj-wwx5）：关闭二步验证前校验当前密码，已启用二步验证时禁止调用 setup 直接重置密钥，避免仅凭访问令牌关闭或重绑定二步验证
+- 关闭二步验证的当前密码改由 JSON 请求体传递，避免密码出现在 URL、访问日志或浏览器历史中
+
+## 兼容性与升级说明
+
+- `POST /api/v1/security/auth/totp/disable` 不再接受 URL query 中的 `password`，请改为发送 JSON 请求体 `{"password":"..."}`
 
 # 1.2.8
 

@@ -97,7 +97,7 @@ PUT  /api/v1/security/auth/token/jwt/refresh {refreshToken} → 新 Token 对
 | POST `/api/v1/security/auth/totp/enable?code=` | 用验证码验证后启用 |
 | POST `/api/v1/security/auth/totp/validate` | 临时 Token + 验证码 → 换取正式 Token（分步认证二阶段） |
 | GET `/api/v1/security/auth/totp/status` | 查询是否已启用 |
-| POST `/api/v1/security/auth/totp/disable?password=` | 凭当前登录密码关闭 |
+| POST `/api/v1/security/auth/totp/disable` | 请求体 `{password}` 传入当前登录密码后关闭 |
 
 同一密钥可同时在多个认证器 App 上配置；密钥仅存服务端，建议生成后立即备份。
 

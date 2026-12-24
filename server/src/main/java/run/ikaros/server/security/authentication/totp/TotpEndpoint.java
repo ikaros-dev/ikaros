@@ -94,11 +94,9 @@ public class TotpEndpoint implements CoreEndpoint {
             .POST("/security/auth/totp/disable", this::disable,
                 builder -> builder.operationId("DisableTotp")
                     .tag(tag)
-                    .description("禁用二步验证（需要先登录，需验证当前密码）")
-                    .parameter(Builder.parameterBuilder()
-                        .name("password")
-                        .in(io.swagger.v3.oas.annotations.enums.ParameterIn.QUERY)
-                        .description("当前登录密码").implementation(String.class))
+                    .description("禁用二步验证（需要先登录，需在请求体提供当前密码）")
+                    .requestBody(requestBodyBuilder()
+                        .required(true).implementation(TotpDisableParam.class))
                     .response(responseBuilder()
                         .implementation(String.class)))
             // 查询TOTP状态
@@ -210,23 +208,28 @@ public class TotpEndpoint implements CoreEndpoint {
      * 禁用TOTP（需要验证密码）.
      */
     private Mono<ServerResponse> disable(ServerRequest request) {
-        String password = request.queryParam("password").orElse(null);
-        if (password == null || password.isBlank()) {
-            return Mono.error(new IllegalArgumentException("password is required"));
-        }
-        return getCurrentUsername()
-            .flatMap(username -> userRepository
-                .findByUsernameAndEnableAndDeleteStatus(username, true, false))
-            .switchIfEmpty(Mono.error(new NotFoundException("User not found")))
-            .filter(userEntity -> passwordEncoder.matches(password,
-                addEncodingIdPrefixIfNotExists(userEntity.getPassword())))
-            .switchIfEmpty(Mono.error(
-                new PasswordNotMatchingException("Current password is incorrect")))
-            .flatMap(userEntity -> userTotpRepository.findByUserId(userEntity.getId()))
-            .switchIfEmpty(Mono.error(new NotFoundException(
-                "TOTP not configured")))
-            .flatMap(totpEntity -> userTotpRepository.deleteById(totpEntity.getId()))
-            .then(ServerResponse.ok().bodyValue("TOTP disabled"));
+        return request.bodyToMono(TotpDisableParam.class)
+            .switchIfEmpty(Mono.error(new IllegalArgumentException("password is required")))
+            .flatMap(param -> {
+                String password = param.getPassword();
+                if (password == null || password.isBlank()) {
+                    return Mono.error(new IllegalArgumentException("password is required"));
+                }
+                return getCurrentUsername()
+                    .flatMap(username -> userRepository
+                        .findByUsernameAndEnableAndDeleteStatus(username, true, false))
+                    .switchIfEmpty(Mono.error(new NotFoundException("User not found")))
+                    .filter(userEntity -> passwordEncoder.matches(password,
+                        addEncodingIdPrefixIfNotExists(userEntity.getPassword())))
+                    .switchIfEmpty(Mono.error(
+                        new PasswordNotMatchingException("Current password is incorrect")))
+                    .flatMap(userEntity -> userTotpRepository
+                        .findByUserId(userEntity.getId()))
+                    .switchIfEmpty(Mono.error(new NotFoundException(
+                        "TOTP not configured")))
+                    .flatMap(totpEntity -> userTotpRepository.deleteById(totpEntity.getId()))
+                    .then(ServerResponse.ok().bodyValue("TOTP disabled"));
+            });
     }
 
     /**

@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
@@ -93,8 +94,8 @@ class TotpEndpointTest {
 
     @Test
     void disable_withWrongPassword_shouldBeForbiddenAndKeepTotp() {
-        webTestClient.post()
-            .uri("/security/auth/totp/disable?password=wrong")
+        disableRequest()
+            .bodyValue(TotpDisableParam.builder().password("wrong").build())
             .exchange()
             .expectStatus().isForbidden()
             .expectBody(String.class)
@@ -105,13 +106,23 @@ class TotpEndpointTest {
 
     @Test
     void disable_withMissingOrBlankPassword_shouldBeBadRequestAndKeepTotp() {
-        webTestClient.post()
-            .uri("/security/auth/totp/disable")
+        disableRequest()
             .exchange()
             .expectStatus().isBadRequest();
+        disableRequest()
+            .bodyValue(TotpDisableParam.builder().password("   ").build())
+            .exchange()
+            .expectStatus().isBadRequest();
+        verify(userTotpRepository, never()).deleteById(any(UUID.class));
+    }
+
+    @Test
+    void disable_shouldIgnorePasswordInQuery() {
         webTestClient.post()
             .uri(uriBuilder -> uriBuilder.path("/security/auth/totp/disable")
-                .queryParam("password", "").build())
+                .queryParam("password", CURRENT_PASSWORD).build())
+            .contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(new TotpDisableParam())
             .exchange()
             .expectStatus().isBadRequest();
         verify(userTotpRepository, never()).deleteById(any(UUID.class));
@@ -121,8 +132,8 @@ class TotpEndpointTest {
     void disable_withCorrectPassword_shouldDeleteTotp() {
         when(userTotpRepository.deleteById(totpId)).thenReturn(Mono.empty());
 
-        webTestClient.post()
-            .uri("/security/auth/totp/disable?password=" + CURRENT_PASSWORD)
+        disableRequest()
+            .bodyValue(TotpDisableParam.builder().password(CURRENT_PASSWORD).build())
             .exchange()
             .expectStatus().isOk()
             .expectBody(String.class)
@@ -142,8 +153,8 @@ class TotpEndpointTest {
             .thenReturn(Mono.just(legacyUser));
         when(userTotpRepository.deleteById(totpId)).thenReturn(Mono.empty());
 
-        webTestClient.post()
-            .uri("/security/auth/totp/disable?password=" + CURRENT_PASSWORD)
+        disableRequest()
+            .bodyValue(TotpDisableParam.builder().password(CURRENT_PASSWORD).build())
             .exchange()
             .expectStatus().isOk();
         verify(userTotpRepository).deleteById(totpId);
@@ -183,5 +194,11 @@ class TotpEndpointTest {
         verify(userTotpRepository).save(totpEntity);
         assertThat(totpEntity.getSecret()).isEqualTo("NEWSECRET");
         assertThat(totpEntity.getEnabled()).isFalse();
+    }
+
+    private WebTestClient.RequestBodySpec disableRequest() {
+        return webTestClient.post()
+            .uri("/security/auth/totp/disable")
+            .contentType(MediaType.APPLICATION_JSON);
     }
 }
