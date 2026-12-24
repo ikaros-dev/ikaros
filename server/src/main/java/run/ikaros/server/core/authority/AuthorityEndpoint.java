@@ -8,6 +8,7 @@ import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springdoc.core.fn.builders.requestbody.Builder;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
@@ -20,7 +21,11 @@ import run.ikaros.api.infra.utils.UuidV7Utils;
 import run.ikaros.api.store.enums.AuthorityType;
 import run.ikaros.api.wrap.PagingWrap;
 import run.ikaros.server.endpoint.CoreEndpoint;
+import run.ikaros.server.security.authorization.MasterAuthorityChecker;
 
+/**
+ * 权限管理接口，权限的创建与删除仅允许 MASTER 调用.
+ */
 @Slf4j
 @Component
 public class AuthorityEndpoint implements CoreEndpoint {
@@ -52,13 +57,13 @@ public class AuthorityEndpoint implements CoreEndpoint {
 
             .POST("/authority", this::postAuthority,
                 builder -> builder.operationId("CreateAuthority")
-                    .tag(tag).description("Create authority")
+                    .tag(tag).description("Create authority, only MASTER can.")
                     .requestBody(Builder.requestBodyBuilder()
                         .implementation(Authority.class)))
 
             .DELETE("/authority/id/{id}", this::deleteAuthorityById,
                 builder -> builder.operationId("DeleteAuthorityById")
-                    .tag(tag).description("Delete authority by id")
+                    .tag(tag).description("Delete authority by id, only MASTER can.")
                     .parameter(parameterBuilder()
                         .in(ParameterIn.PATH)
                         .required(true)
@@ -108,16 +113,28 @@ public class AuthorityEndpoint implements CoreEndpoint {
             .flatMap(authorities -> ServerResponse.ok().bodyValue(authorities));
     }
 
-    private Mono<ServerResponse> postAuthority(ServerRequest serverRequest) {
-        return serverRequest.bodyToMono(Authority.class)
-            .flatMap(authorityService::save)
-            .flatMap(authority -> ServerResponse.ok().bodyValue(authority));
+    Mono<ServerResponse> postAuthority(ServerRequest serverRequest) {
+        return MasterAuthorityChecker.currentAuthentication()
+            .flatMap(authentication -> {
+                if (!MasterAuthorityChecker.isMaster(authentication)) {
+                    return forbidden();
+                }
+                return serverRequest.bodyToMono(Authority.class)
+                    .flatMap(authorityService::save)
+                    .flatMap(authority -> ServerResponse.ok().bodyValue(authority));
+            });
     }
 
-    private Mono<ServerResponse> deleteAuthorityById(ServerRequest serverRequest) {
-        UUID id = UuidV7Utils.fromString((serverRequest.pathVariable("id")));
-        return authorityService.deleteById(id)
-            .then(ServerResponse.ok().bodyValue(id));
+    Mono<ServerResponse> deleteAuthorityById(ServerRequest serverRequest) {
+        return MasterAuthorityChecker.currentAuthentication()
+            .flatMap(authentication -> {
+                if (!MasterAuthorityChecker.isMaster(authentication)) {
+                    return forbidden();
+                }
+                UUID id = UuidV7Utils.fromString((serverRequest.pathVariable("id")));
+                return authorityService.deleteById(id)
+                    .then(ServerResponse.ok().bodyValue(id));
+            });
     }
 
     private Mono<ServerResponse> findAuthoritiesByCondition(ServerRequest serverRequest) {
@@ -131,5 +148,9 @@ public class AuthorityEndpoint implements CoreEndpoint {
             .type(type).allow(allow).target(target).authority(authority).build();
         return authorityService.findAllByCondition(condition)
             .flatMap(pagingWarp -> ServerResponse.ok().bodyValue(pagingWarp));
+    }
+
+    private static Mono<ServerResponse> forbidden() {
+        return ServerResponse.status(HttpStatus.FORBIDDEN).build();
     }
 }
