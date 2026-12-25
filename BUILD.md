@@ -159,7 +159,7 @@ java -jar ikaros-server.jar --spring.profiles.active=dev,local
 
 更新本地主分支
 ```
-git checkout main | git pull upstream main | git push origin main | git remote prune origin
+git checkout 1.x | git pull upstream 1.x | git push origin 1.x | git remote prune origin
 ```
 
 查看本地分支，并删除工作分支
@@ -176,8 +176,8 @@ git remote add upstream https://github.com/ikaros-dev/ikaros.git
 ```
 
 ```text
-git checkout main
-git pull upstream main
+git checkout 1.x
+git pull upstream 1.x
 ```
 
 # 更多

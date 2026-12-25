@@ -56,10 +56,10 @@ git submodule update
 
 ### 5. 创建新的开发分支
 
-从主仓库的主分支（main）创建新的开发分支：
+从主仓库的主分支（1.x）创建新的开发分支：
 
 ```bash
-git checkout upstream/main
+git checkout upstream/1.x
 git checkout -b {YOU_BRANCH_NAME}
 ```
 
@@ -81,8 +81,8 @@ git commit -s -m "Fix a bug or issue"
 示例：
 
 ```bash
-git fetch upstream main
-git merge upstream/main
+git fetch upstream 1.x
+git merge upstream/1.x
 git push origin {YOU_BRANCH_NAME}
 ```
 
@@ -92,7 +92,7 @@ git push origin {YOU_BRANCH_NAME}
 
 进入此阶段说明已经完成了代码的编写、测试和自测，并且准备好接受 Code Review。
 
-回到自己的仓库页面，选择 `New pull request` 按钮，创建 `Pull Request` 到原仓库的 `main` 分支。
+回到自己的仓库页面，选择 `New pull request` 按钮，创建 `Pull Request` 到原仓库的 `1.x` 分支。
 然后等待 Review 即可，如有 `Change Request`，在本地修改后再次 commit 并 push 即可。
 
 提交 Pull Request 的注意事项：
@@ -118,7 +118,7 @@ git push origin bug/xxx
 **删除本地新建的分支**：
 
 ```bash
-git checkout main
+git checkout 1.x
 git branch -D {YOU_BRANCH_NAME}
 ```
 
@@ -142,8 +142,8 @@ git remote prune origin
 **更新本地和 fork 仓库主分支**：
 
 ```shell
-git pull upstream main
-git push origin main
+git pull upstream 1.x
+git push origin 1.x
 ```
 
 ### 此文参考
